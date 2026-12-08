@@ -93,6 +93,6 @@ else
   printf '%s\n' 'MCP server knowledge-rag already exists; left unchanged.'
 fi
 
-repo_root="$(cd -- "$auditor_dir/.." && pwd)"
-printf 'Registered Immunefi workflow for %s\n' "$repo_root"
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
+printf 'Registered Immunefi workflow for workspace %s\n' "$audit_home"
 printf 'Start a fresh Codex session to load newly registered servers, skill, and agents.\n'

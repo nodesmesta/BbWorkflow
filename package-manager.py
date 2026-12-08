@@ -37,12 +37,12 @@ def read_manifest(path: Path) -> tuple[str, dict[str, str]]:
     return version, files
 
 
-def render_payload(source: Path, staging: Path, repo_root: Path) -> Path:
+def render_payload(source: Path, staging: Path, audit_home: Path) -> Path:
     target = staging / ".auditor"
     shutil.copytree(source, target)
     replacements = {
-        "{{AUDITOR_DIR}}": str(repo_root / ".auditor"),
-        "{{REPO_ROOT}}": str(repo_root),
+        "{{AUDITOR_DIR}}": str(audit_home / ".auditor"),
+        "{{AUDIT_HOME}}": str(audit_home),
     }
     for path in target.rglob("*"):
         if path.is_file() and path.suffix in TEMPLATE_SUFFIXES:
@@ -56,10 +56,10 @@ def render_payload(source: Path, staging: Path, repo_root: Path) -> Path:
     return target
 
 
-def update(package_root: Path, repo_root: Path) -> int:
+def update(package_root: Path, audit_home: Path) -> int:
     package_root = package_root.resolve()
-    repo_root = repo_root.resolve(strict=True)
-    installed = repo_root / ".auditor"
+    audit_home = audit_home.expanduser().resolve(strict=True)
+    installed = audit_home / ".auditor"
     source = package_root / "package" / ".auditor"
     installed_manifest = installed / MANIFEST
     source_version = (package_root / "VERSION").read_text(encoding="utf-8").strip()
@@ -68,13 +68,13 @@ def update(package_root: Path, repo_root: Path) -> int:
         raise SystemExit(f"No package-managed .auditor installation found at {installed}")
 
     old_version, baselines = read_manifest(installed_manifest)
-    stage_root = Path(tempfile.mkdtemp(prefix=".auditor-update.", dir=repo_root))
+    stage_root = Path(tempfile.mkdtemp(prefix=".auditor-update.", dir=audit_home))
     conflicts: list[str] = []
     updated: list[str] = []
     added: list[str] = []
     next_baselines = dict(baselines)
     try:
-        staged = render_payload(source, stage_root, repo_root)
+        staged = render_payload(source, stage_root, audit_home)
         candidates = sorted(path for path in staged.rglob("*") if path.is_file())
         for candidate in candidates:
             relative = candidate.relative_to(staged).as_posix()
@@ -134,9 +134,9 @@ def update(package_root: Path, repo_root: Path) -> int:
 
 def main() -> int:
     if len(sys.argv) != 4 or sys.argv[1] != "update":
-        print("Usage: package-manager.py update PACKAGE_ROOT REPOSITORY_ROOT", file=sys.stderr)
+        print("Usage: package-manager.py update PACKAGE_ROOT AUDIT_HOME", file=sys.stderr)
         return 2
-    return update(Path(sys.argv[2]), Path(sys.argv[3]))
+    return update(Path(sys.argv[2]), Path(sys.argv[3]).expanduser())
 
 
 if __name__ == "__main__":

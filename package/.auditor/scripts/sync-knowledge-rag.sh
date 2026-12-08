@@ -2,6 +2,7 @@
 set -euo pipefail
 
 auditor_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 config_file="$auditor_dir/config.env"
 env_corpus="${AUDITOR_KNOWLEDGE_CORPUS:-}"
 env_python="${AUDITOR_KNOWLEDGE_RAG_PYTHON:-}"
@@ -14,7 +15,7 @@ AUDITOR_KNOWLEDGE_INDEXER="${env_indexer:-${AUDITOR_KNOWLEDGE_INDEXER:-}}"
 corpus="${AUDITOR_KNOWLEDGE_CORPUS:-}"
 python_bin="${AUDITOR_KNOWLEDGE_RAG_PYTHON:-}"
 indexer="${AUDITOR_KNOWLEDGE_INDEXER:-$auditor_dir/providers/knowledge-rag/indexer.py}"
-index_db="${AUDITOR_KNOWLEDGE_INDEX_DB:-${XDG_CACHE_HOME:-$HOME/.cache}/immunefy-workflow/index.sqlite3}"
+index_db="${AUDITOR_KNOWLEDGE_INDEX_DB:-$audit_home/cache/index.sqlite3}"
 run_dir="${1:-}"
 expected_url="https://github.com/kadenzipfel/protocol-vulnerabilities-index.git"
 

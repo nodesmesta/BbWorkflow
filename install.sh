@@ -3,39 +3,34 @@ set -euo pipefail
 
 package_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 payload="$package_root/package/.auditor"
+workspace="${1:-${AUDIT_HOME:-$HOME/.audit}}"
+mkdir -p -- "$workspace"
+workspace="$(cd -- "$workspace" && pwd)"
+destination="$workspace/.auditor"
 
-if [[ $# -ne 1 ]]; then
-  printf 'Usage: %s /path/to/target-repository\n' "$0" >&2
-  exit 2
-fi
-
-target="$(cd -- "$1" && pwd)"
-destination="$target/.auditor"
 if [[ ! -d "$payload" ]]; then
   printf 'Package payload is missing: %s\n' "$payload" >&2
   exit 1
 fi
 if [[ -e "$destination" ]]; then
-  printf 'Refusing to overwrite existing path: %s\n' "$destination" >&2
+  printf 'Refusing to overwrite existing installation: %s\n' "$destination" >&2
   exit 1
 fi
 
-staging="$target/.auditor.installing.$$"
+staging="$workspace/.auditor.installing.$$"
 cleanup() { rm -rf -- "$staging"; }
 trap cleanup EXIT
 mkdir -m 700 -- "$staging"
 cp -R -- "$payload/." "$staging/"
 chmod 700 "$staging/scripts/"*.sh
 
-escape_sed_replacement() {
-  printf '%s' "$1" | sed 's/[\\&|]/\\&/g'
-}
+escape_sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
 auditor_replacement="$(escape_sed_replacement "$destination")"
-repo_replacement="$(escape_sed_replacement "$target")"
+workspace_replacement="$(escape_sed_replacement "$workspace")"
 while IFS= read -r -d '' file; do
   sed -i \
     -e "s|{{AUDITOR_DIR}}|$auditor_replacement|g" \
-    -e "s|{{REPO_ROOT}}|$repo_replacement|g" \
+    -e "s|{{AUDIT_HOME}}|$workspace_replacement|g" \
     "$file"
 done < <(find "$staging" -type f \( -name '*.md' -o -name '*.toml' \) -print0)
 
@@ -54,4 +49,6 @@ if [[ -e "$staging" ]]; then
   exit 1
 fi
 trap - EXIT
-printf 'Installed workflow to %s\n' "$destination"
+mkdir -p -- "$workspace/protocols" "$workspace/state"
+printf 'Installed audit workspace at %s\n' "$workspace"
+printf 'Next: run %s/scripts/setup-runtime.sh\n' "$destination"

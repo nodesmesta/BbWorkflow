@@ -1,53 +1,53 @@
 # Immunefy workflow
 
-Reusable package for the scheduled Immunefi audit workflow. The existing live automation under `~/audit/BugBounty/Immunefi/tools` remains in place; this package is a structured installable source for a future rollout.
+Reusable Immunefi audit automation installed into a per-user workspace. By default the workspace is `$HOME/.audit`; set `AUDIT_HOME` to use another location. The package is not installed into each target repository.
 
-## Layout
+## Workspace layout
 
-- `package/.auditor/` is the payload copied into a target repository.
-- `install.sh` installs that payload as `<target-repo>/.auditor`.
-- `package/.auditor/prompts/`, `agents/`, `skills/`, and `pashov/` contain the reusable instructions and audit roles.
-- `package/.auditor/providers/` and `dependencies/` contain the RAG implementation and pinned dependency locks.
-- `package/.auditor/scripts/` separates installation, runtime setup, Codex registration, Knowledge sync, scheduled execution, and timer activation.
-- `package/.auditor/systemd/` contains the optional continuous serial user timer definition (five-minute cooldown).
-
-## Install later
-
-```bash
-./install.sh /path/to/target-repository
+```text
+~/.audit/
+├── .auditor/                         # workflow, runtime config, prompts, tools
+├── runtime/                          # pinned MCP and Knowledge checkouts, venvs
+├── cache/                            # local RAG index
+├── state/                            # lock and current Codex invocation logs
+└── protocols/<protocol>/assets/<id>/ # persistent per-asset workspaces
+    ├── source/                       # verified source checkout
+    ├── reports/<commit>.md           # completed reports keyed by source revision
+    └── revisions/<commit>/           # scope, task, Pashov and PoC artifacts
 ```
 
-The installer refuses to replace an existing `.auditor` directory. It installs the local workflow payload only; it does not provision dependencies, register global Codex configuration, enable a timer, or alter the active Immunefi automation.
+Protocol and asset directories are stable; source revisions key the report and run artifacts. Timestamps are metadata inside reports, not workspace directory names.
 
-To update a previously installed package from this source tree:
+## Install and configure
 
-```bash
-./update.sh /path/to/target-repository
-```
-
-Updates replace only unchanged package-managed files. Local edits are preserved and the incoming version is written beside them as `.new` for review; run data and runtime configuration are retained. After reviewing a workflow update, run `register-codex.sh --refresh` to back up and refresh the Codex-global agent/skill copies.
-
-After installation, provision the pinned runtimes and Knowledge index:
+Clone this repository wherever convenient, then install the workflow payload:
 
 ```bash
-<target-repository>/.auditor/scripts/setup-runtime.sh
-<target-repository>/.auditor/scripts/register-codex.sh
+./install.sh
+~/.audit/.auditor/scripts/setup-runtime.sh
+~/.audit/.auditor/scripts/register-codex.sh
 ```
 
-`setup-runtime.sh` provisions separate Python environments, checks out the pinned Immunefi MCP server, clones/syncs the historical corpus, and builds the index. `register-codex.sh` installs the workflow skills/agents and registers the two MCP servers without overwriting existing definitions. Use `register-codex.sh --refresh` only after reviewing updates; it backs up conflicting global skills/agents before replacing them. Review the generated `.auditor/config.env` and the prompt before enabling scheduled runs.
+Or pass an explicit workspace to `install.sh`. The installer refuses to overwrite an existing `.auditor` installation. Runtime setup provisions pinned MCP/RAG dependencies under the workspace. Codex registration installs the skills and agents and registers the MCP servers; it leaves existing same-named MCP entries unchanged.
 
-Run manually with:
+After reviewing configuration, enable the optional continuous serial timer:
 
 ```bash
-<target-repository>/.auditor/scripts/run-audit.sh <target-repository>
+~/.audit/.auditor/scripts/enable-user-timer.sh
 ```
 
-Runs and reports are stored in `<target-repository>/.auditor/runs/`.
+The timer waits five minutes after a run completes before starting the next one. To start a run manually, use `~/.audit/.auditor/scripts/run-audit.sh`.
 
-To opt into the package's continuous serial user timer after runtime setup (five-minute cooldown):
+## Per-asset outputs
+
+The orchestrator discovers programs and assets dynamically. It stores work under `protocols/<protocol-slug>/assets/<official-asset-id>/`, reuses a source checkout only after checking its origin, and keys completed reports and run artifacts by the exact source commit. Scope-only and blocked runs do not count as completed coverage.
+
+## Update
+
+Update the installed workflow from this source checkout with:
 
 ```bash
-<target-repository>/.auditor/scripts/enable-user-timer.sh /path/to/target-repository
+./update.sh
 ```
 
-The timer installer creates a repository-specific systemd user unit and refuses to overwrite existing units.
+An alternate workspace can be passed as the first argument. Local edits are preserved and proposed replacements are written as `.new` files for review.

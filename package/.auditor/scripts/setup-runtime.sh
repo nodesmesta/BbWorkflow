@@ -2,6 +2,7 @@
 set -euo pipefail
 
 auditor_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 exec 8>"$auditor_dir/.setup.lock"
 if ! flock -n 8; then
   printf '%s\n' 'Another Immunefy runtime setup is already running.' >&2
@@ -34,8 +35,8 @@ if [[ -z "$codex_bin" || ! -x "$codex_bin" ]]; then
   exit 1
 fi
 
-data_root="${AUDITOR_DATA_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/immunefy-workflow}"
-cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/immunefy-workflow"
+data_root="${AUDITOR_DATA_ROOT:-$audit_home/runtime}"
+cache_root="${AUDITOR_CACHE_ROOT:-$audit_home/cache}"
 mcp_dir="$data_root/sources/immunefi-mcp-server"
 corpus="$data_root/knowledge/protocol-vulnerabilities-index"
 mcp_commit="d29e6b3f202b0d7eb65f81dec1fe2cc64c848dd6"
@@ -86,6 +87,8 @@ append_default() {
   if [[ -z "$current" ]]; then printf '%s=%q\n' "$key" "$value" >> "$config_tmp"; fi
 }
 append_default AUDITOR_DATA_ROOT "$data_root"
+append_default AUDIT_HOME "$audit_home"
+append_default AUDITOR_CACHE_ROOT "$cache_root"
 append_default AUDITOR_CODEX_BIN "$codex_bin"
 append_default AUDITOR_AUDIT_TOOLS_BIN "$audit_venv/bin"
 append_default AUDITOR_KNOWLEDGE_CORPUS "$corpus"
@@ -102,4 +105,4 @@ mv -T -- "$config_tmp" "$config_file"
 "$auditor_dir/scripts/sync-knowledge-rag.sh"
 
 printf '\nRuntime dependencies installed under %s\n' "$data_root"
-printf 'Next: run .auditor/scripts/register-codex.sh to register MCP servers, skill, and agents.\n'
+printf 'Next: run %s/scripts/register-codex.sh to register MCP servers, skills, and agents.\n' "$auditor_dir"
