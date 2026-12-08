@@ -9,7 +9,7 @@ Reusable package for the scheduled Immunefi audit workflow. The existing live au
 - `package/.auditor/prompts/`, `agents/`, `skills/`, and `pashov/` contain the reusable instructions and audit roles.
 - `package/.auditor/providers/` and `dependencies/` contain the RAG implementation and pinned dependency locks.
 - `package/.auditor/scripts/` separates installation, runtime setup, Codex registration, Knowledge sync, scheduled execution, and timer activation.
-- `package/.auditor/systemd/` contains the hourly user timer definition.
+- `package/.auditor/systemd/` contains the optional continuous serial user timer definition (five-minute cooldown).
 
 ## Install later
 
@@ -44,7 +44,7 @@ Run manually with:
 
 Runs and reports are stored in `<target-repository>/.auditor/runs/`.
 
-To opt into the package's hourly user timer after runtime setup:
+To opt into the package's continuous serial user timer after runtime setup (five-minute cooldown):
 
 ```bash
 <target-repository>/.auditor/scripts/enable-user-timer.sh /path/to/target-repository

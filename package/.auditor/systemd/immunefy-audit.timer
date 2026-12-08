@@ -1,9 +1,9 @@
 [Unit]
-Description=Run the Immunefy audit workflow hourly
+Description=Run the next Immunefy audit after the previous run finishes
 
 [Timer]
-OnCalendar=hourly
-Persistent=true
+OnBootSec=5min
+OnUnitInactiveSec=5min
 Unit=immunefy-audit.service
 
 [Install]

@@ -22,4 +22,4 @@ Host-level requirements and integrations that cannot be bundled into `.auditor` 
 
 Each run gets a timestamped directory. The prompt allows one in-scope asset slice, requires official scope/source mapping and contract-specific Knowledge retrieval, and authorizes a minimal local PoC plus relevant tests only after a candidate has a complete code trace, plausible attacker preconditions, and a potentially eligible impact. Production source remains read-only. Never broadcast transactions or contact a project from this workflow.
 
-Installing this package does not enable a timer. After runtime setup, opt in to hourly scheduling with `scripts/enable-user-timer.sh /path/to/target-repository`; this creates repository-specific systemd user units and refuses to overwrite existing ones.
+Installing this package does not enable a timer. After runtime setup, opt in to continuous serial scheduling with a five-minute cooldown using `scripts/enable-user-timer.sh /path/to/target-repository`; this creates repository-specific systemd user units and refuses to overwrite existing ones.

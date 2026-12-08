@@ -58,4 +58,4 @@ trap - EXIT
 
 systemctl --user daemon-reload
 systemctl --user enable --now "$unit_base.timer"
-printf 'Enabled hourly timer: %s\n' "$unit_base.timer"
+printf 'Enabled continuous serial timer (5-minute cooldown): %s\n' "$unit_base.timer"
