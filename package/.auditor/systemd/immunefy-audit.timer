@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Immunefy audit workflow hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=immunefy-audit.service
+
+[Install]
+WantedBy=timers.target

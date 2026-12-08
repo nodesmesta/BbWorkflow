@@ -1,0 +1,145 @@
+# Resolved dependency lock for the bundled Knowledge RAG provider; target Python 3.11.
+annotated-types==0.8.0
+    # via pydantic
+anyio==4.16.0
+    # via
+    #   httpx
+    #   mcp
+    #   sse-starlette
+    #   starlette
+attrs==26.1.0
+    # via
+    #   jsonschema
+    #   referencing
+certifi==2026.11.20
+    # via
+    #   httpcore
+    #   httpx
+    #   requests
+cffi==2.1.1
+    # via cryptography
+charset-normalizer==3.5.3
+    # via requests
+click==8.5.1
+    # via
+    #   huggingface-hub
+    #   uvicorn
+cryptography==51.0.1
+    # via pyjwt
+fastembed==0.9.1
+    # via -r audit/BugBounty/Immunefi/tools/knowledge-rag/requirements.in
+filelock==4.3.3
+    # via huggingface-hub
+flatbuffers==25.12.19
+    # via onnxruntime
+fsspec==2026.9.0
+    # via huggingface-hub
+h11==0.16.0
+    # via
+    #   httpcore
+    #   uvicorn
+hf-xet==1.8.0
+    # via huggingface-hub
+httpcore==1.0.9
+    # via httpx
+httpx==0.29.0
+    # via
+    #   huggingface-hub
+    #   mcp
+httpx-sse==0.4.3
+    # via mcp
+huggingface-hub==1.33.0
+    # via
+    #   fastembed
+    #   tokenizers
+idna==3.21
+    # via
+    #   anyio
+    #   httpx
+    #   requests
+jsonschema==4.26.0
+    # via mcp
+jsonschema-specifications==2025.9.1
+    # via jsonschema
+loguru==0.7.3
+    # via fastembed
+mcp==1.30.0
+    # via -r audit/BugBounty/Immunefi/tools/knowledge-rag/requirements.in
+mmh3==5.3.2
+    # via fastembed
+numpy==2.4.6
+    # via
+    #   fastembed
+    #   onnxruntime
+onnxruntime==1.32.0
+    # via fastembed
+packaging==26.4
+    # via
+    #   huggingface-hub
+    #   onnxruntime
+pillow==13.0.0
+    # via fastembed
+protobuf==7.36.2
+    # via onnxruntime
+py-rust-stemmers==0.1.8
+    # via fastembed
+pycparser==3.12
+    # via cffi
+pydantic==2.14.4
+    # via
+    #   mcp
+    #   pydantic-settings
+pydantic-core==2.50.5
+    # via pydantic
+pydantic-settings==2.16.4
+    # via mcp
+pyjwt==2.15.1
+    # via mcp
+python-dotenv==1.2.4
+    # via pydantic-settings
+python-multipart==0.0.34
+    # via mcp
+pyyaml==6.0.4
+    # via huggingface-hub
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
+requests==2.34.2
+    # via fastembed
+rpds-py==2026.9.1
+    # via
+    #   jsonschema
+    #   referencing
+sse-starlette==3.7.1
+    # via mcp
+starlette==1.10.0
+    # via
+    #   mcp
+    #   sse-starlette
+tokenizers==0.23.3
+    # via fastembed
+tqdm==4.70.1
+    # via
+    #   fastembed
+    #   huggingface-hub
+typing-extensions==4.16.0
+    # via
+    #   anyio
+    #   huggingface-hub
+    #   mcp
+    #   pydantic
+    #   pydantic-core
+    #   pydantic-settings
+    #   referencing
+    #   starlette
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via
+    #   mcp
+    #   pydantic
+    #   pydantic-settings
+urllib3==2.8.0
+    # via requests
+uvicorn==0.55.0
+    # via mcp

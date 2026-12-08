@@ -1,0 +1,4 @@
+interface:
+  display_name: "Immunefi Bug Bounty Audit"
+  short_description: "Plan and run confirmed audits for Immunefi programs"
+  default_prompt: "Use $immunefi-bugbounty-audit to prepare or conduct an explicitly authorized audit from the current Immunefi scope and local knowledge references."

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.tmp.*
+
+# Runtime-only files created after installing the payload.
+package/.auditor/config.env
+package/.auditor/.lock
+package/.auditor/.setup.lock
+package/.auditor/.register-codex.lock
+package/.auditor/runs/
+package/.auditor/.package-manifest.tsv

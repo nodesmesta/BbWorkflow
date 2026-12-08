@@ -1,0 +1,25 @@
+[workflow]
+name = "immunefy-workflow"
+version = "0.2.0"
+install_target = ".auditor"
+
+[sources.immunefi_mcp]
+repository = "https://github.com/infosec-us-team/Immunefi-MCP-Server-Unofficial.git"
+revision = "d29e6b3f202b0d7eb65f81dec1fe2cc64c848dd6"
+
+[sources.protocol_vulnerability_index]
+repository = "https://github.com/kadenzipfel/protocol-vulnerabilities-index.git"
+branch = "main"
+
+[sources.pashov_skills]
+repository = "https://github.com/pashov/skills.git"
+revision = "eacfc09b365d2697b83355909d0300607e596ffc"
+
+[components]
+knowledge_rag = "bundled provider with locked dependencies"
+immunefi_mcp = "pinned upstream checkout with locked dependencies"
+solidity_auditor = "bundled Pashov workflow at pinned upstream revision"
+codex_agents = "orchestrator, scout, and audit specialist templates"
+codex_skills = "Immunefi audit, bug-bounty judgement, and Bright Data routing"
+schedule = "optional hourly systemd user timer"
+install_lifecycle = "install, runtime setup, Codex registration, optional timer, conflict-safe update"
