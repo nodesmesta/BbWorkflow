@@ -22,12 +22,16 @@ cleanup() { rm -rf -- "$staging"; }
 trap cleanup EXIT
 mkdir -m 700 -- "$staging"
 cp -R -- "$payload/." "$staging/"
-chmod 700 "$staging/scripts/"*.sh
+chmod 700 "$staging/scripts/"*.sh "$staging/scripts/"*.py
 
 escape_sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
 auditor_replacement="$(escape_sed_replacement "$destination")"
 workspace_replacement="$(escape_sed_replacement "$workspace")"
 while IFS= read -r -d '' file; do
+  relative="${file#"$staging"/}"
+  case "$relative" in
+    agents/*|skills/*|prompts/*) continue ;;
+  esac
   sed -i \
     -e "s|{{AUDITOR_DIR}}|$auditor_replacement|g" \
     -e "s|{{AUDIT_HOME}}|$workspace_replacement|g" \

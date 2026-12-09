@@ -46,6 +46,10 @@ def render_payload(source: Path, staging: Path, audit_home: Path) -> Path:
     }
     for path in target.rglob("*"):
         if path.is_file() and path.suffix in TEMPLATE_SUFFIXES:
+            relative = path.relative_to(target).as_posix()
+            if relative.startswith(("agents/", "skills/", "prompts/")):
+                # Runtime templates are rendered by register-codex.sh and run-audit.sh.
+                continue
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -72,17 +76,24 @@ def update(package_root: Path, audit_home: Path) -> int:
     conflicts: list[str] = []
     updated: list[str] = []
     added: list[str] = []
+    kept_local: list[str] = []
     next_baselines = dict(baselines)
     try:
         staged = render_payload(source, stage_root, audit_home)
         candidates = sorted(path for path in staged.rglob("*") if path.is_file())
+        source_relatives: set[str] = set()
         for candidate in candidates:
             relative = candidate.relative_to(staged).as_posix()
+            source_relatives.add(relative)
             destination = installed / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             candidate_hash = digest(candidate)
 
             if not destination.exists() and not destination.is_symlink():
+                if relative in baselines:
+                    # The operator deleted this managed file; do not silently restore it.
+                    kept_local.append(relative)
+                    continue
                 shutil.copy2(candidate, destination)
                 next_baselines[relative] = candidate_hash
                 added.append(relative)
@@ -107,7 +118,10 @@ def update(package_root: Path, audit_home: Path) -> int:
                 shutil.copy2(candidate, sidecar)
                 conflicts.append(f"{relative} (local changes kept; proposed update at {relative}.new)")
 
-        # Keep the baseline for locally edited or removed files so updates never silently adopt or delete them.
+        # Report files that this package no longer ships, but never delete local copies.
+        obsolete = sorted(set(baselines) - source_relatives)
+
+        # Keep the baseline for locally edited, deleted, or obsolete files so updates never silently adopt or delete them.
         for relative, old_hash in baselines.items():
             next_baselines.setdefault(relative, old_hash)
 
@@ -122,11 +136,19 @@ def update(package_root: Path, audit_home: Path) -> int:
         shutil.rmtree(stage_root, ignore_errors=True)
 
     print(f"Updated .auditor metadata: {old_version} -> {source_version}")
-    print(f"Updated files: {len(updated)}; added files: {len(added)}; conflicts: {len(conflicts)}")
+    print(
+        f"Updated files: {len(updated)}; added files: {len(added)}; "
+        f"kept local deletions: {len(kept_local)}; obsolete upstream: {len(obsolete)}; "
+        f"conflicts: {len(conflicts)}"
+    )
     for relative in updated:
         print(f"UPDATED {relative}")
     for relative in added:
         print(f"ADDED {relative}")
+    for relative in kept_local:
+        print(f"KEPT-LOCAL-DELETION {relative} (deleted locally; not re-added)")
+    for relative in obsolete:
+        print(f"OBSOLETE {relative} (no longer shipped upstream; left installed)")
     for conflict in conflicts:
         print(f"REVIEW {conflict}")
     return 1 if conflicts else 0

@@ -2,7 +2,6 @@
 set -euo pipefail
 
 auditor_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 config_file="$auditor_dir/config.env"
 env_corpus="${AUDITOR_KNOWLEDGE_CORPUS:-}"
 env_python="${AUDITOR_KNOWLEDGE_RAG_PYTHON:-}"
@@ -11,6 +10,7 @@ if [[ -f "$config_file" ]]; then source "$config_file"; fi
 AUDITOR_KNOWLEDGE_CORPUS="${env_corpus:-${AUDITOR_KNOWLEDGE_CORPUS:-}}"
 AUDITOR_KNOWLEDGE_RAG_PYTHON="${env_python:-${AUDITOR_KNOWLEDGE_RAG_PYTHON:-}}"
 AUDITOR_KNOWLEDGE_INDEXER="${env_indexer:-${AUDITOR_KNOWLEDGE_INDEXER:-}}"
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 
 corpus="${AUDITOR_KNOWLEDGE_CORPUS:-}"
 python_bin="${AUDITOR_KNOWLEDGE_RAG_PYTHON:-}"

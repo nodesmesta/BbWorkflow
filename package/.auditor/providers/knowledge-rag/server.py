@@ -106,7 +106,7 @@ class KnowledgeIndex:
                 if allowed:
                     rows = db.execute(
                         "SELECT rowid, bm25(docs_fts, 4.0, 1.0, 1.0) AS rank "
-                        "FROM docs_fts WHERE docs_fts MATCH ? AND protocol_type = ? ORDER BY rank LIMIT 80",
+                        "FROM docs_fts WHERE docs_fts MATCH ? AND protocol_type IN (?, 'general') ORDER BY rank LIMIT 80",
                         (fts_query, allowed),
                     )
                 else:

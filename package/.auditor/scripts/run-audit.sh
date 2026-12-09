@@ -7,7 +7,6 @@ if [[ $# -gt 0 ]]; then
 fi
 
 auditor_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 prompt_file="$auditor_dir/prompts/background-audit.md"
 config_file="$auditor_dir/config.env"
 
@@ -15,6 +14,8 @@ if [[ -f "$config_file" ]]; then
   # This file is local operator configuration; keep it owned and writable only by its operator.
   source "$config_file"
 fi
+
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 
 codex_bin="${AUDITOR_CODEX_BIN:-codex}"
 knowledge_sync="${AUDITOR_KNOWLEDGE_SYNC_SCRIPT:-}"

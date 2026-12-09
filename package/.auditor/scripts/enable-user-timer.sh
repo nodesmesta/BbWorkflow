@@ -2,7 +2,7 @@
 set -euo pipefail
 
 auditor_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
+config_file="$auditor_dir/config.env"
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 service_unit="$unit_dir/immunefy-audit.service"
 timer_unit="$unit_dir/immunefy-audit.timer"
@@ -15,12 +15,29 @@ if [[ ! -x "$auditor_dir/scripts/run-audit.sh" ]]; then
   printf 'Installed runner not found under %s\n' "$auditor_dir" >&2
   exit 1
 fi
-if [[ ! -f "$auditor_dir/config.env" ]]; then
+if [[ ! -f "$config_file" ]]; then
   printf 'Runtime configuration is missing; run setup-runtime.sh first.\n' >&2
   exit 1
 fi
+source "$config_file"
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
+
 if [[ -e "$service_unit" || -e "$timer_unit" ]]; then
   printf 'Refusing to replace existing user units: immunefy-audit.service/timer\n' >&2
+  exit 1
+fi
+if ! command -v systemctl >/dev/null 2>&1; then
+  printf 'systemctl is required to enable the user timer.\n' >&2
+  exit 1
+fi
+
+legacy_timer="immunefi-background-audit.timer"
+legacy_service="immunefi-background-audit.service"
+if systemctl --user is-enabled --quiet "$legacy_timer" 2>/dev/null ||
+  systemctl --user is-active --quiet "$legacy_timer" 2>/dev/null ||
+  systemctl --user is-active --quiet "$legacy_service" 2>/dev/null; then
+  printf 'Legacy audit unit is still enabled or active (%s / %s).\n' "$legacy_timer" "$legacy_service" >&2
+  printf 'Disable and stop the legacy timer before enabling the workspace timer.\n' >&2
   exit 1
 fi
 
@@ -30,7 +47,7 @@ timer_tmp="$timer_unit.tmp.$$"
 cleanup() { rm -f -- "$service_tmp" "$timer_tmp"; }
 trap cleanup EXIT
 
-escape_systemd() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+escape_systemd() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g'; }
 home_escaped="$(escape_systemd "$audit_home")"
 auditor_escaped="$(escape_systemd "$auditor_dir")"
 cat > "$service_tmp" <<EOF
@@ -62,4 +79,8 @@ trap - EXIT
 
 systemctl --user daemon-reload
 systemctl --user enable --now immunefy-audit.timer
+if ! systemctl --user is-active --quiet immunefy-audit.timer; then
+  printf 'Timer did not become active; inspect immunefy-audit.timer with systemctl --user status.\n' >&2
+  exit 1
+fi
 printf 'Enabled workspace timer for %s\n' "$audit_home"

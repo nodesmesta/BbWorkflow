@@ -2,7 +2,6 @@
 set -euo pipefail
 
 auditor_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 exec 8>"$auditor_dir/.setup.lock"
 if ! flock -n 8; then
   printf '%s\n' 'Another Immunefy runtime setup is already running.' >&2
@@ -10,6 +9,7 @@ if ! flock -n 8; then
 fi
 config_file="$auditor_dir/config.env"
 if [[ -f "$config_file" ]]; then source "$config_file"; fi
+audit_home="${AUDIT_HOME:-$(cd -- "$auditor_dir/.." && pwd)}"
 
 python_bin="${PYTHON:-$(command -v python3.11 || true)}"
 if ! command -v uv >/dev/null 2>&1; then
@@ -42,7 +42,7 @@ corpus="$data_root/knowledge/protocol-vulnerabilities-index"
 mcp_commit="d29e6b3f202b0d7eb65f81dec1fe2cc64c848dd6"
 mcp_url="https://github.com/infosec-us-team/Immunefi-MCP-Server-Unofficial.git"
 
-mkdir -p "$data_root/sources" "$data_root/knowledge" "$data_root/venvs" "$cache_root"
+mkdir -p "$audit_home/state" "$audit_home/protocols" "$data_root/sources" "$data_root/knowledge" "$data_root/venvs" "$cache_root"
 if [[ ! -d "$mcp_dir/.git" ]]; then
   git clone "$mcp_url" "$mcp_dir"
   git -C "$mcp_dir" checkout --detach "$mcp_commit"
