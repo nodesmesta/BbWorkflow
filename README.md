@@ -78,7 +78,7 @@ Update the installed workflow from this source checkout with:
 ./update.sh
 ```
 
-An alternate workspace can be passed as the first argument. Local edits are preserved, deleted files are not restored, files no longer shipped upstream are reported rather than deleted, and proposed replacements are written as `.new` files for review. After an update, rerun `scripts/register-codex.sh` so runtime templates are rendered for the configured workspace.
+An alternate workspace can be passed as the first argument. In a git checkout, install and update select tracked payload paths and use their current working-tree contents; ignored and untracked files are excluded. Without a git checkout they copy the payload while excluding runtime artifacts such as `config.env`, `runs/`, `__pycache__`, Python bytecode, temporary files, and the generated setup/registration lockfiles. Dependency lockfiles remain part of the payload because runtime setup uses them to install pinned versions. Local edits are preserved, deleted files are not restored, files no longer shipped upstream are reported rather than deleted, and proposed replacements are written as `.new` files for review. After an update, rerun `scripts/register-codex.sh` so runtime templates are rendered for the configured workspace.
 
 ## Tests
 

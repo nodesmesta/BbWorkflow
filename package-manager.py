@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -13,6 +14,14 @@ from pathlib import Path
 
 MANIFEST = ".package-manifest.tsv"
 TEMPLATE_SUFFIXES = {".md", ".toml"}
+IGNORED_DIRS = {"__pycache__", "runs"}
+IGNORED_NAMES = {
+    "config.env",
+    ".package-manifest.tsv",
+    ".setup.lock",
+    ".register-codex.lock",
+}
+IGNORED_SUFFIXES = {".pyc", ".pyo"}
 
 
 def digest(path: Path) -> str:
@@ -37,9 +46,66 @@ def read_manifest(path: Path) -> tuple[str, dict[str, str]]:
     return version, files
 
 
-def render_payload(source: Path, staging: Path, audit_home: Path) -> Path:
+def is_ignored(relative: Path) -> bool:
+    if any(part in IGNORED_DIRS for part in relative.parts):
+        return True
+    name = relative.name
+    if name in IGNORED_NAMES or ".tmp." in name:
+        return True
+    return relative.suffix in IGNORED_SUFFIXES
+
+
+def git_payload_files(package_root: Path) -> list[Path] | None:
+    """Return tracked payload files, or None when the source is not a git checkout."""
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(package_root),
+                "ls-files",
+                "-z",
+                "--cached",
+                "--",
+                "package/.auditor",
+            ],
+            check=False,
+            capture_output=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    paths = []
+    for raw in result.stdout.split(b"\0"):
+        if not raw:
+            continue
+        path = package_root / raw.decode("utf-8", "surrogateescape")
+        if path.is_file():
+            paths.append(path)
+    return paths
+
+
+def payload_files(package_root: Path, source: Path) -> list[tuple[Path, Path]]:
+    tracked = git_payload_files(package_root)
+    if tracked is not None:
+        if not tracked:
+            raise SystemExit(f"No tracked payload files found under {source.relative_to(package_root)}")
+        return [(path, path.relative_to(source)) for path in tracked]
+    return [
+        (path, path.relative_to(source))
+        for path in sorted(source.rglob("*"))
+        if path.is_file() and not is_ignored(path.relative_to(source))
+    ]
+
+
+def render_payload(package_root: Path, source: Path, staging: Path, audit_home: Path) -> Path:
     target = staging / ".auditor"
-    shutil.copytree(source, target)
+    target.mkdir()
+    for path, relative in payload_files(package_root, source):
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
     replacements = {
         "{{AUDITOR_DIR}}": str(audit_home / ".auditor"),
         "{{AUDIT_HOME}}": str(audit_home),
@@ -79,7 +145,7 @@ def update(package_root: Path, audit_home: Path) -> int:
     kept_local: list[str] = []
     next_baselines = dict(baselines)
     try:
-        staged = render_payload(source, stage_root, audit_home)
+        staged = render_payload(package_root, source, stage_root, audit_home)
         candidates = sorted(path for path in staged.rglob("*") if path.is_file())
         source_relatives: set[str] = set()
         for candidate in candidates:

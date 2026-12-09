@@ -21,7 +21,31 @@ staging="$workspace/.auditor.installing.$$"
 cleanup() { rm -rf -- "$staging"; }
 trap cleanup EXIT
 mkdir -m 700 -- "$staging"
-cp -R -- "$payload/." "$staging/"
+
+copy_payload() {
+  local source="$1" target="$2" relative path count=0
+  if git -C "$package_root" rev-parse --git-dir >/dev/null 2>&1; then
+    # Ship only files tracked by git; local runtime files are never installed.
+    while IFS= read -r -d '' path; do
+      relative="${path#package/.auditor/}"
+      [[ -f "$package_root/$path" ]] || continue
+      mkdir -p -- "$target/$(dirname -- "$relative")"
+      cp -p -- "$package_root/$path" "$target/$relative"
+      count=$((count + 1))
+    done < <(git -C "$package_root" ls-files -z --cached -- package/.auditor)
+    if [[ $count -eq 0 ]]; then
+      printf 'No tracked payload files found under package/.auditor; refusing to install an empty payload.\n' >&2
+      return 1
+    fi
+    return 0
+  fi
+  cp -R -- "$source/." "$target/"
+  find "$target" -type d -name '__pycache__' -prune -exec rm -rf -- {} +
+  find "$target" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name 'config.env' -o -name '.setup.lock' -o -name '.register-codex.lock' -o -name '.package-manifest.tsv' -o -name '*.tmp.*' \) -delete
+  rm -rf -- "$target/runs"
+}
+
+copy_payload "$payload" "$staging"
 chmod 700 "$staging/scripts/"*.sh "$staging/scripts/"*.py
 
 escape_sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }

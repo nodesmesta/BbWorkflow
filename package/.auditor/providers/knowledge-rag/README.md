@@ -21,6 +21,8 @@ For a manual local-only rebuild, the indexer skips work when its source fingerpr
 
 The first build downloads the embedding model through FastEmbed. Rebuild after updating the corpus. The MCP server refuses searches when the index fingerprint no longer matches the corpus.
 
+The server can also run without `KNOWLEDGE_CORPUS_PATH` or `KNOWLEDGE_RAG_DB`. It checks the standard workspace locations first (`$AUDIT_HOME/runtime/knowledge/protocol-vulnerabilities-index` and `$AUDIT_HOME/cache/index.sqlite3`), then falls back to the source checkout corpus and the user's XDG cache index when present. If the corpus or index has not been prepared, startup reports the missing path and the setup command to run. It does not clone or build data automatically.
+
 ## Register with Codex
 
 Run `.auditor/scripts/register-codex.sh` after runtime setup to register this server using paths from `.auditor/config.env`.

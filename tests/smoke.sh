@@ -7,8 +7,17 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp_base="${TMPDIR:-/tmp}"
 [[ -d "$tmp_base" ]] || tmp_base=/tmp
 work="$(mktemp -d "$tmp_base/immunefy-smoke.XXXXXX")"
-cleanup() { rm -rf -- "$work"; }
+junk_run="$repo_root/package/.auditor/runs/smoke-junk.txt"
+junk_untracked="$repo_root/package/.auditor/smoke-untracked.txt"
+cleanup() {
+  rm -f -- "$junk_run" "$junk_untracked"
+  rmdir -- "$repo_root/package/.auditor/runs" 2>/dev/null || true
+  rm -rf -- "$work"
+}
 trap cleanup EXIT
+mkdir -p -- "$(dirname -- "$junk_run")"
+printf 'junk\n' > "$junk_run"
+printf 'untracked\n' > "$junk_untracked"
 
 pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
@@ -36,6 +45,15 @@ mkdir -p "$home" "$codex_home"
 grep -q '{{AUDIT_HOME}}' "$workspace/.auditor/prompts/background-audit.md" || fail "prompt is not a runtime template"
 grep -q '{{AUDIT_HOME}}' "$workspace/.auditor/agents/immunefi-orchestrator.toml" || fail "agent is not a runtime template"
 pass "install leaves runtime templates unrendered"
+[[ ! -e "$workspace/.auditor/runs" ]] || fail "install copied ignored runs/"
+[[ ! -e "$workspace/.auditor/smoke-untracked.txt" ]] || fail "install copied untracked file"
+if find "$workspace/.auditor" \( -name '__pycache__' -o -name '*.pyc' \) -print -quit | grep -q .; then
+  fail "install copied Python cache"
+fi
+if grep -q 'smoke-untracked\|smoke-junk\|__pycache__' "$workspace/.auditor/.package-manifest.tsv"; then
+  fail "install manifest includes untracked cache artifacts"
+fi
+pass "install ships tracked payload only"
 
 # 3. Wrapper honors AUDIT_HOME from config.env.
 cat > "$work/fake-codex" <<'EOF'
@@ -76,7 +94,12 @@ printf '%s\tobsolete/old.md\n' "$(sha256sum "$workspace/.auditor/obsolete/old.md
 "$repo_root/update.sh" "$workspace" > "$work/update2.txt" || true
 [[ -f "$workspace/.auditor/obsolete/old.md" ]] || fail "obsolete file was deleted"
 grep -q "OBSOLETE obsolete/old.md" "$work/update2.txt" || fail "obsolete file not reported"
-pass "updater preserves local deletions and reports obsolete files"
+[[ ! -e "$workspace/.auditor/runs" ]] || fail "update installed ignored runs/"
+[[ ! -e "$workspace/.auditor/smoke-untracked.txt" ]] || fail "update installed untracked file"
+if grep -q 'smoke-untracked\|smoke-junk\|__pycache__' "$workspace/.auditor/.package-manifest.tsv"; then
+  fail "update manifest includes untracked cache artifacts"
+fi
+pass "updater preserves local deletions, reports obsolete files, and skips untracked payload"
 
 # 5. Repository preparation and queue lifecycle.
 fixture="$work/fixture-repo"
