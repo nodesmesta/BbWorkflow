@@ -37,39 +37,43 @@ The Laravel Rust application is under [`rust/`](rust/README.md). It has a SQLite
 The workflow ships as an npm package for Linux, macOS, and WSL:
 
 ```bash
-npm install -g immunefy-workflow
-immunefy-workflow doctor          # check Cargo/Rust, bash, git, Python 3.11, uv, and Codex
-immunefy-workflow bootstrap       # install payload, provision runtime, register Codex
+npm install -g bbworkflow
 ```
 
-Run it without a global install with `npx immunefy-workflow bootstrap`. Use `--workspace <dir>` (or `AUDIT_HOME`) to install somewhere other than `~/.audit`. Payload installation and updates now run through the Laravel Rust application; both require Cargo and Rust 1.99 or later.
+The global npm install builds the Laravel Rust executable and bootstraps the default workspace at `~/.audit`: it installs the payload, provisions the runtime, migrates the database, and registers Codex agents, skills, and MCP servers. It requires Cargo/Rust, Python 3.11, `uv`, Git, Codex, and systemd user services. Set `AUDIT_HOME` before installation to use another workspace. Once installation finishes, control the recurring workflow with:
+
+```bash
+bbWorkflow start
+bbWorkflow stop
+```
+
+`start` enables the serial systemd user timer; `stop` disables future runs and lets an active audit finish. The timer runs the next phase five minutes after startup or the previous run completes. Use `bbWorkflow doctor` to inspect prerequisites and installation state. `bbWorkflow run` remains available to advance one phase manually.
 
 Useful commands:
 
 ```bash
-immunefy-workflow install [workspace]   # payload only
-immunefy-workflow setup                 # pinned runtime, MCP source, Knowledge corpus, RAG index
-immunefy-workflow register [--refresh]  # Codex agents/skills and MCP servers
-immunefy-workflow migrate              # apply pending database migrations
-immunefy-workflow import-legacy        # import existing protocol and audit queue data
-immunefy-workflow run                   # advance one phase and process its Rust workflows
-immunefy-workflow audit:list            # inspect durable audit-unit status
-immunefy-workflow audit:list --protocol-id <id> # list every unit for one protocol
-immunefy-workflow audit:list --status in_progress # find units with active/resumable work
-immunefy-workflow audit:summary         # summarize unit and asset completion
-immunefy-workflow audit:summary --protocol-id <id> # summarize one protocol
-immunefy-workflow audit:run <unit-id>   # start or restart one unit by database ID
-immunefy-workflow audit:skip <unit-id> --reason "out of current scope" # resolve a blocked unit
-immunefy-workflow protocol:discover     # discover one actionable protocol
-immunefy-workflow protocol:prepare <id> # prepare the protocol scope and repositories
-immunefy-workflow repositories:prepare <id> # retry or verify repository preparation
-immunefy-workflow legacy:inspect        # read-only summary of legacy workspace data
-immunefy-workflow workflow:list         # inspect durable workflow runs
-immunefy-workflow workflow:show <id>    # inspect one run and its steps
-immunefy-workflow workflow:retry <id>   # resume a failed durable run
-immunefy-workflow knowledge:sync       # sync corpus and verify/rebuild the Rust index
-immunefy-workflow update [workspace]    # safe update
-immunefy-workflow timer                 # optional systemd user timer
+bbWorkflow install [workspace]   # payload only
+bbWorkflow setup                 # pinned runtime, MCP source, Knowledge corpus, RAG index
+bbWorkflow register [--refresh]  # Codex agents/skills and MCP servers
+bbWorkflow migrate              # apply pending database migrations
+bbWorkflow import-legacy        # import existing protocol and audit queue data
+bbWorkflow run                   # advance one phase and process its Rust workflows
+bbWorkflow audit:list            # inspect durable audit-unit status
+bbWorkflow audit:list --protocol-id <id> # list every unit for one protocol
+bbWorkflow audit:list --status in_progress # find units with active/resumable work
+bbWorkflow audit:summary         # summarize unit and asset completion
+bbWorkflow audit:summary --protocol-id <id> # summarize one protocol
+bbWorkflow audit:run <unit-id>   # start or restart one unit by database ID
+bbWorkflow audit:skip <unit-id> --reason "out of current scope" # resolve a blocked unit
+bbWorkflow protocol:discover     # discover one actionable protocol
+bbWorkflow protocol:prepare <id> # prepare the protocol scope and repositories
+bbWorkflow repositories:prepare <id> # retry or verify repository preparation
+bbWorkflow legacy:inspect        # read-only summary of legacy workspace data
+bbWorkflow workflow:list         # inspect durable workflow runs
+bbWorkflow workflow:show <id>    # inspect one run and its steps
+bbWorkflow workflow:retry <id>   # resume a failed durable run
+bbWorkflow knowledge:sync       # sync corpus and verify/rebuild the Rust index
+bbWorkflow update [workspace]    # safe update
 ```
 
 ## Install from a source checkout
@@ -78,19 +82,19 @@ Clone this repository wherever convenient, then install the workflow payload wit
 
 ```bash
 ./install.sh
-node ./bin/cli.js setup
-node ./bin/cli.js register
+node ./bin/cli.js bootstrap
 ```
 
 Or pass an explicit workspace to `install.sh`. The installer refuses to overwrite an existing `.auditor` installation. Runtime setup provisions the external Immunefi MCP and audit-tool Python environments and builds the Knowledge index with Rust under the workspace. Codex registration renders agent/skill templates for the configured workspace, installs them, and reconciles same-named MCP servers; a stale registration is backed up and re-registered, while a current one is left unchanged.
 
-After reviewing configuration, enable the optional serial timer through the CLI:
+After reviewing configuration, control the serial timer through the CLI:
 
 ```bash
-node ./bin/cli.js timer
+node ./bin/cli.js start
+node ./bin/cli.js stop
 ```
 
-The timer waits five minutes after a run completes before starting the next one. It captures the current `PATH` when enabled so systemd can find Cargo installed through rustup. To start a run manually, use `immunefy-workflow run`.
+The timer waits five minutes after a run completes before starting the next one. It captures the current `PATH` when enabled. To advance one phase manually, use `node ./bin/cli.js run`.
 
 ## Protocol preparation and audit queue
 
@@ -123,7 +127,7 @@ Update the installed workflow from this source checkout with Cargo and Rust 1.99
 ./update.sh
 ```
 
-An alternate workspace can be passed as the first argument. In a git checkout, install and update select tracked payload paths and use their current working-tree contents; ignored and untracked files are excluded. Without a git checkout they copy the payload while excluding runtime artifacts such as `config.env`, `runs/`, `__pycache__`, Python bytecode, temporary files, and the generated setup/registration lockfiles. Dependency lockfiles remain part of the payload because runtime setup uses them to install pinned versions. Local edits are preserved, deleted files are not restored, files no longer shipped upstream are reported rather than deleted, and proposed replacements are written as `.new` files for review. After an update, rerun `immunefy-workflow register` so runtime templates are reconciled for the configured workspace.
+An alternate workspace can be passed as the first argument. In a git checkout, install and update select tracked payload paths and use their current working-tree contents; ignored and untracked files are excluded. Without a git checkout they copy the payload while excluding runtime artifacts such as `config.env`, `runs/`, `__pycache__`, Python bytecode, temporary files, and the generated setup/registration lockfiles. Dependency lockfiles remain part of the payload because runtime setup uses them to install pinned versions. Local edits are preserved, deleted files are not restored, files no longer shipped upstream are reported rather than deleted, and proposed replacements are written as `.new` files for review. After an update, rerun `bbWorkflow register` so runtime templates are reconciled for the configured workspace.
 
 ## Tests
 

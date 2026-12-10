@@ -7,6 +7,6 @@
 - `package/.auditor/dependencies/` carries the resolved Python dependency lock files used by the active setup.
 - `package/.auditor/skills/bug-bounty-judgement/` and `brightdata-web-priority/` bundle the supporting local skills. Bright Data itself remains a host plugin/integration and is documented as such.
 - `package/.auditor/scripts/` contains Rust-forwarding entrypoints plus legacy queue/repository helpers retained in the source repository for compatibility and migration reference. New installs omit the old queue and repository helpers and Python Knowledge provider; updates report those files as obsolete and leave existing workspace copies untouched. New workflow execution, repository preparation, queue state, Knowledge indexing, setup, registration, and timer management are owned by the Laravel Rust application.
-- `package.json`, `bin/cli.js`, and `.npmignore` form the npm distribution wrapper. The CLI dispatches application workflows to the Laravel Rust package while retaining the bootstrap installer and updater scripts.
+- `package.json`, `bin/cli.js`, `bin/postinstall.js`, and `.npmignore` form the `bbworkflow` npm distribution. A global install builds the Rust executable once, bootstraps the workspace, and provides `bbWorkflow start` / `bbWorkflow stop`; later CLI commands use the compiled executable instead of invoking Cargo.
 
 The live source files are not moved or modified by this package. Re-copy prompt updates deliberately so the package stays reviewable and versioned independently.

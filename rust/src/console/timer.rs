@@ -55,7 +55,7 @@ pub async fn enable_timer(
         .unwrap_or(workspace);
     if !is_executable(&node) || !cli.is_file() {
         return Err(laravel::Error::msg(
-            "Could not locate the Immunefy CLI runtime; run `immunefy-workflow timer` from its package installation.",
+            "Could not locate the bbWorkflow CLI runtime; install the package and run `bbWorkflow start`.",
         ));
     }
     let systemctl = resolve_executable("systemctl", &env)
@@ -107,9 +107,30 @@ pub async fn enable_timer(
         systemd_escape(&audit_home.to_string_lossy()),
     );
     let timer_text = "[Unit]\nDescription=Run the next Immunefy audit after the previous run finishes\n\n[Timer]\nOnBootSec=5min\nOnUnitInactiveSec=5min\nUnit=immunefy-audit.service\n\n[Install]\nWantedBy=timers.target\n";
-    create_new_unit(&service, service_text.as_bytes())?;
-    if let Err(error) = create_new_unit(&timer, timer_text.as_bytes()) {
-        let _ = fs::remove_file(&service);
+    for (path, expected) in [
+        (&service, service_text.as_bytes()),
+        (&timer, timer_text.as_bytes()),
+    ] {
+        if path.exists() {
+            let actual = fs::read(path).map_err(laravel::Error::from)?;
+            if actual != expected {
+                return Err(laravel::Error::msg(format!(
+                    "Existing user unit differs from this workspace configuration: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    let created_service = !service.exists();
+    if created_service {
+        create_new_unit(&service, service_text.as_bytes())?;
+    }
+    if !timer.exists()
+        && let Err(error) = create_new_unit(&timer, timer_text.as_bytes())
+    {
+        if created_service {
+            let _ = fs::remove_file(&service);
+        }
         return Err(error);
     }
 
@@ -132,6 +153,45 @@ pub async fn enable_timer(
         "Enabled workspace timer for {}",
         audit_home.display()
     ));
+    Ok(())
+}
+
+#[command("timer:disable")]
+pub async fn disable_timer(
+    #[arg(long)] workspace: PathBuf,
+    #[arg(long)] node: PathBuf,
+    #[arg(long)] cli: PathBuf,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let workspace = absolute(&workspace)?;
+    let config = workspace.join(".auditor/config.env");
+    let env = load_shell_environment(&config)?;
+    let systemctl = resolve_executable("systemctl", &env)
+        .ok_or_else(|| laravel::Error::msg("systemctl is required to stop the user timer"))?;
+
+    let timer_active = systemctl_user(
+        &systemctl,
+        &["is-active", "--quiet", "immunefy-audit.timer"],
+        &env,
+    );
+    let timer_enabled = systemctl_user(
+        &systemctl,
+        &["is-enabled", "--quiet", "immunefy-audit.timer"],
+        &env,
+    );
+    if timer_active || timer_enabled {
+        run_systemctl(
+            &systemctl,
+            &["disable", "--now", "immunefy-audit.timer"],
+            &env,
+        )?;
+    }
+    run_systemctl(&systemctl, &["daemon-reload"], &env)?;
+    console.success(format!(
+        "Stopped workspace timer for {}; any active audit run will finish without scheduling another",
+        workspace.display()
+    ));
+    let _ = (node, cli);
     Ok(())
 }
 

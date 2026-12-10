@@ -66,7 +66,22 @@ function rustEnvironment(workspace, base = process.env) {
   };
 }
 
+function rustBinaryPath() {
+  return path.join(
+    PACKAGE_ROOT,
+    'rust',
+    'target',
+    'release',
+    process.platform === 'win32' ? 'immunefy-workflow.exe' : 'immunefy-workflow',
+  );
+}
+
 function runRust(workspace, label, args, env = rustEnvironment(workspace)) {
+  const binary = rustBinaryPath();
+  if (fs.existsSync(binary)) {
+    step(label, binary, args, { cwd: path.join(PACKAGE_ROOT, 'rust'), env });
+    return;
+  }
   const cargo = findExecutable('cargo');
   if (!cargo) fail('the Rust toolchain (cargo) is required for this Laravel Rust command');
   step(label, cargo, [
@@ -164,18 +179,20 @@ function installedScript(workspace, name) {
 }
 
 function printHelp(stream = process.stdout) {
-  stream.write(`immunefy-workflow ${workflowVersion()}
+  stream.write(`bbWorkflow ${workflowVersion()}
 
 Install and operate a per-user Immunefi audit workflow.
 
 Usage:
-  immunefy-workflow <command> [options]
+  bbWorkflow <command> [options]
 
 Commands:
   install [workspace]     Install the .auditor payload into the workspace
   setup                   Provision the upstream MCP/audit tools and Rust Knowledge index
   register [--refresh]    Render Codex agents/skills and register MCP servers
   bootstrap               install + setup + register in one go
+  start                   Start the serial background workflow timer
+  stop                    Stop the background workflow timer
   update [workspace]      Safely update an existing installation
   migrate                 Apply pending Rust database migrations
   import-legacy           Import existing protocol and audit queue data
@@ -193,7 +210,7 @@ Commands:
   workflow:retry <run-id> Continue a failed workflow from its last failed step
   workflow:cancel <id>    Cancel an unfinished workflow run
   knowledge:sync          Sync the historical corpus and verify/build its Rust index
-  timer                   Enable the systemd user timer
+  timer                   Alias for start
   doctor [--strict]       Check prerequisites and installation state
 
 Options:
@@ -206,11 +223,10 @@ Options:
   -v, --version           Show the workflow version
 
 Examples:
-  npx immunefy-workflow bootstrap
-  immunefy-workflow install --workspace ~/audit
-  immunefy-workflow doctor --strict
-  immunefy-workflow audit:list --workspace ~/audit
-  immunefy-workflow audit:skip 42 --reason "out of current scope"
+  bbWorkflow start
+  bbWorkflow stop
+  bbWorkflow audit:list --workspace ~/audit
+  bbWorkflow audit:skip 42 --reason "out of current scope"
 `);
 }
 
@@ -260,29 +276,19 @@ function parseArgs(argv) {
 }
 
 function commandInstall(workspace) {
-  const cargo = findExecutable('cargo');
-  if (!cargo) {
-    fail('the Rust toolchain (cargo) is required to install the Laravel Rust package');
-  }
-  step(
+  runRust(
+    workspace,
     'installing audit payload with Laravel Rust',
-    cargo,
     [
-      'run',
-      '--quiet',
-      '--manifest-path',
-      path.join(PACKAGE_ROOT, 'rust', 'Cargo.toml'),
-      '--',
       'package:install',
       '--package-root',
       PACKAGE_ROOT,
       '--workspace',
       workspace,
     ],
-    { cwd: path.join(PACKAGE_ROOT, 'rust') },
   );
   console.log(`\nInstalled into ${auditorDir(workspace)}`);
-  console.log('Next: immunefy-workflow setup && immunefy-workflow register');
+  console.log('Next: bbWorkflow setup && bbWorkflow register');
 }
 
 function commandSetup(workspace) {
@@ -299,7 +305,7 @@ function commandSetup(workspace) {
       path.join(PACKAGE_ROOT, 'bin', 'cli.js'),
     ],
   );
-  console.log('\nNext: review config.env, then run immunefy-workflow register');
+  console.log('\nNext: review config.env, then run bbWorkflow register');
 }
 
 function commandRegister(workspace, refresh) {
@@ -327,36 +333,25 @@ function commandBootstrap(workspace) {
   if (hasLegacyData(workspace) &&
       !fs.existsSync(path.join(workspace, 'state', '.legacy-imported-v1')) &&
       !fs.existsSync(path.join(workspace, 'state', '.rust-runner-initialized-v1'))) {
-    console.log(`\nLegacy protocol data was found. Import it before auditing with: immunefy-workflow import-legacy --workspace "${workspace}"`);
+    console.log(`\nLegacy protocol data was found. Import it before auditing with: bbWorkflow import-legacy --workspace "${workspace}"`);
   }
   commandRegister(workspace, false);
   console.log('\nBootstrap complete.');
-  console.log(`Review ${path.join(auditorDir(workspace), 'config.env')}, then run: immunefy-workflow run`);
-  console.log('Optional: immunefy-workflow timer');
+  console.log(`Review ${path.join(auditorDir(workspace), 'config.env')}, then run: bbWorkflow start`);
 }
 
 function commandUpdate(workspace) {
   ensureInstalled(workspace);
-  const cargo = findExecutable('cargo');
-  if (!cargo) {
-    fail('the Rust toolchain (cargo) is required to update the Laravel Rust package');
-  }
-  step(
+  runRust(
+    workspace,
     'safely updating the installed .auditor payload with Laravel Rust',
-    cargo,
     [
-      'run',
-      '--quiet',
-      '--manifest-path',
-      path.join(PACKAGE_ROOT, 'rust', 'Cargo.toml'),
-      '--',
       'package:update',
       '--package-root',
       PACKAGE_ROOT,
       '--workspace',
       workspace,
     ],
-    { cwd: path.join(PACKAGE_ROOT, 'rust') },
   );
 }
 
@@ -393,46 +388,33 @@ function hasLegacyData(workspace) {
 function commandRun(workspace) {
   ensureInstalled(workspace);
   if (!fs.existsSync(path.join(auditorDir(workspace), 'config.env'))) {
-    fail(`runtime configuration is missing; run immunefy-workflow setup --workspace "${workspace}" first`);
+    fail(`runtime configuration is missing; run bbWorkflow setup --workspace "${workspace}" first`);
   }
   fs.mkdirSync(path.join(workspace, 'state'), { recursive: true });
   commandMigrate(workspace);
   if (hasLegacyData(workspace) &&
       !fs.existsSync(path.join(workspace, 'state', '.legacy-imported-v1')) &&
       !fs.existsSync(path.join(workspace, 'state', '.rust-runner-initialized-v1'))) {
-    fail(`legacy protocol data exists at ${path.join(workspace, 'protocols')}; import it first with: immunefy-workflow import-legacy --workspace "${workspace}"`);
+    fail(`legacy protocol data exists at ${path.join(workspace, 'protocols')}; import it first with: bbWorkflow import-legacy --workspace "${workspace}"`);
   }
-  const cargo = findExecutable('cargo');
-  if (!cargo) fail('the Rust toolchain (cargo) is required to run the Laravel Rust workflow');
   const env = runtimeEnvironment(workspace);
-  const manifest = path.join(PACKAGE_ROOT, 'rust', 'Cargo.toml');
-  const cwd = path.join(PACKAGE_ROOT, 'rust');
-  step(
+  runRust(
+    workspace,
     'recovering interrupted durable workflows',
-    cargo,
-    ['run', '--quiet', '--manifest-path', manifest, '--', 'workflow:recover'],
-    { cwd, env },
+    ['workflow:recover'],
+    env,
   );
-  step(
+  runRust(
+    workspace,
     'starting the next Immunefy workflow phase',
-    cargo,
-    ['run', '--quiet', '--manifest-path', manifest, '--', 'immunefy:run-next'],
-    { cwd, env },
+    ['immunefy:run-next'],
+    env,
   );
-  step(
+  runRust(
+    workspace,
     'processing queued audit workflows',
-    cargo,
-    [
-      'run',
-      '--quiet',
-      '--manifest-path',
-      manifest,
-      '--',
-      'queue:work',
-      '--stop-when-empty',
-      '--queue=workflows,default',
-    ],
-    { cwd, env },
+    ['queue:work', '--stop-when-empty', '--queue=workflows,default'],
+    env,
   );
   const marker = path.join(workspace, 'state', '.rust-runner-initialized-v1');
   try {
@@ -513,9 +495,25 @@ function commandKnowledgeSync(workspace, runDir) {
 function commandTimer(workspace) {
   ensureInstalled(workspace);
   runRust(workspace,
-    'enabling systemd user timer with Laravel Rust',
+    'starting the systemd user timer with Laravel Rust',
     [
       'timer:enable',
+      '--workspace',
+      workspace,
+      '--node',
+      process.execPath,
+      '--cli',
+      path.join(PACKAGE_ROOT, 'bin', 'cli.js'),
+    ],
+  );
+}
+
+function commandTimerStop(workspace) {
+  ensureInstalled(workspace);
+  runRust(workspace,
+    'stopping the systemd user timer with Laravel Rust',
+    [
+      'timer:disable',
       '--workspace',
       workspace,
       '--node',
@@ -556,16 +554,21 @@ function commandDoctor(workspace, strict) {
   const checks = [
     ['bash', BASH, 'shell for the installer and runner'],
     ['git', 'git', 'clone and pin protocol repositories'],
-    ['cargo', 'cargo', 'compile and run the Laravel Rust application'],
-    ['rustc', 'rustc', 'Rust 1.99 or later for the Laravel Rust application'],
     ['python3', 'python3', 'upstream Immunefi MCP and audit-tool runtime'],
     ['python3.11', 'python3.11', 'pinned runtime provisioning'],
     ['uv', 'uv', 'pinned Python environments'],
     ['codex', 'codex', 'agent runtime'],
+    ['systemctl', 'systemctl', 'start and stop the recurring user timer'],
   ];
+  if (!fs.existsSync(rustBinaryPath())) {
+    checks.splice(2, 0,
+      ['cargo', 'cargo', 'build the Laravel Rust application'],
+      ['rustc', 'rustc', 'Rust 1.99 or later to build the Laravel Rust application'],
+    );
+  }
   let missing = 0;
 
-  console.log(`immunefy-workflow ${workflowVersion()}`);
+  console.log(`bbWorkflow ${workflowVersion()}`);
   console.log(`package   ${PACKAGE_ROOT}`);
   const nodeMajor = Number(process.versions.node.split('.')[0]);
   if (nodeMajor >= 16) {
@@ -732,6 +735,13 @@ function main(argv) {
     case 'run':
       commandRun(workspace);
       break;
+    case 'start':
+    case 'timer':
+      commandTimer(workspace);
+      break;
+    case 'stop':
+      commandTimerStop(workspace);
+      break;
     case 'audit:list':
     case 'workflow:list':
       commandInspect(workspace, command);
@@ -739,14 +749,11 @@ function main(argv) {
     case 'knowledge:sync':
       commandKnowledgeSync(workspace, options.runDir);
       break;
-    case 'timer':
-      commandTimer(workspace);
-      break;
     case 'doctor':
       commandDoctor(workspace, options.strict);
       break;
     default:
-      fail(`unknown command: ${command}\nRun immunefy-workflow --help`, 2);
+      fail(`unknown command: ${command}\nRun bbWorkflow --help`, 2);
   }
   return 0;
 }
