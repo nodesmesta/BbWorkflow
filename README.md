@@ -9,45 +9,130 @@ Reusable Immunefi audit automation installed into a per-user workspace. By defau
 ├── .auditor/                         # workflow, runtime config, prompts, tools
 ├── runtime/                          # pinned MCP and Knowledge checkouts, venvs
 ├── cache/                            # local RAG index
-├── state/                            # lock and current Codex invocation logs
-└── protocols/<protocol>/assets/<id>/ # persistent per-asset workspaces
-    ├── source/                       # verified source checkout
-    ├── reports/<commit>.md           # completed reports keyed by source revision
-    └── revisions/<commit>/           # scope, task, Pashov and PoC artifacts
+├── state/
+│   ├── active-protocol               # protocol currently being prepared or audited
+│   └── current/                      # current Codex invocation logs
+└── protocols/<project-id>/
+    ├── scope/
+    │   ├── manifest.json             # full asset inventory, mappings, revisions
+    │   ├── scope.md                  # official scope and rules snapshot
+    │   ├── repos.tsv                 # deduplicated repository list
+    │   ├── repos.lock.tsv            # cloned repository HEADs
+    │   └── prepare-report.md         # preparation summary and blockers
+    ├── repos/<repo-slug>/            # every verified repository, pinned and sparse
+    ├── sources/<asset-id>/<chain>-<address>-<commit-prefix>/  # immutable verified-source snapshot
+    ├── audit-queue.tsv               # one row per asset/contract sub-unit
+    ├── reports/<asset-id>/<commit>/<repo-slug>/<contract-path>.md  # collision-safe contract reports
+    └── runs/<run-id>/<unit>/         # isolated worktree, Pashov and PoC artifacts
 ```
 
-Protocol and asset directories are stable; source revisions key the report and run artifacts. Timestamps are metadata inside reports, not workspace directory names.
+The workflow is protocol-centric: one protocol is prepared at a time, and every verified repository in its scope is cloned into that protocol's `repos/` folder. Audit work then runs one queue unit at a time. A unit is one verified contract path for an Immunefi asset at a pinned commit. If an asset maps to several contract files, it produces several units so each Pashov pass covers one contract.
 
-## Install and configure
+## Laravel Rust refactor
 
-Clone this repository wherever convenient, then install the workflow payload:
+The Laravel Rust application is under [`rust/`](rust/README.md). It has a SQLite-backed domain schema, idempotent import commands, durable protocol discovery and scope/repository preparation workflows, a one-unit audit workflow, a dashboard for recent unit status, and a local Rust Knowledge indexer/MCP server. The CLI stores its database at `state/immunefy.sqlite` in the selected workspace. `run` migrates pending schema changes, recovers durable workflow jobs, advances one phase, and drains the Rust workflow queues; the systemd timer calls the same command. Payload installation, updates, runtime provisioning, Codex registration, and timer setup now run through Rust commands. Runtime setup retains Python for the pinned upstream Immunefi MCP and the existing audit-tool ecosystem. Bootstrap applies migrations and detects legacy protocol data; run `immunefy-workflow import-legacy` once before auditing that data.
+
+## Install via npm
+
+The workflow ships as an npm package for Linux, macOS, and WSL:
+
+```bash
+npm install -g immunefy-workflow
+immunefy-workflow doctor          # check Cargo/Rust, bash, git, Python 3.11, uv, and Codex
+immunefy-workflow bootstrap       # install payload, provision runtime, register Codex
+```
+
+Run it without a global install with `npx immunefy-workflow bootstrap`. Use `--workspace <dir>` (or `AUDIT_HOME`) to install somewhere other than `~/.audit`. Payload installation and updates now run through the Laravel Rust application; both require Cargo and Rust 1.99 or later.
+
+Useful commands:
+
+```bash
+immunefy-workflow install [workspace]   # payload only
+immunefy-workflow setup                 # pinned runtime, MCP source, Knowledge corpus, RAG index
+immunefy-workflow register [--refresh]  # Codex agents/skills and MCP servers
+immunefy-workflow migrate              # apply pending database migrations
+immunefy-workflow import-legacy        # import existing protocol and audit queue data
+immunefy-workflow run                   # advance one phase and process its Rust workflows
+immunefy-workflow audit:list            # inspect durable audit-unit status
+immunefy-workflow audit:list --protocol-id <id> # list every unit for one protocol
+immunefy-workflow audit:list --status in_progress # find units with active/resumable work
+immunefy-workflow audit:summary         # summarize unit and asset completion
+immunefy-workflow audit:summary --protocol-id <id> # summarize one protocol
+immunefy-workflow audit:run <unit-id>   # start or restart one unit by database ID
+immunefy-workflow audit:skip <unit-id> --reason "out of current scope" # resolve a blocked unit
+immunefy-workflow protocol:discover     # discover one actionable protocol
+immunefy-workflow protocol:prepare <id> # prepare the protocol scope and repositories
+immunefy-workflow repositories:prepare <id> # retry or verify repository preparation
+immunefy-workflow legacy:inspect        # read-only summary of legacy workspace data
+immunefy-workflow workflow:list         # inspect durable workflow runs
+immunefy-workflow workflow:show <id>    # inspect one run and its steps
+immunefy-workflow workflow:retry <id>   # resume a failed durable run
+immunefy-workflow knowledge:sync       # sync corpus and verify/rebuild the Rust index
+immunefy-workflow update [workspace]    # safe update
+immunefy-workflow timer                 # optional systemd user timer
+```
+
+## Install from a source checkout
+
+Clone this repository wherever convenient, then install the workflow payload with Cargo and Rust 1.99 or later:
 
 ```bash
 ./install.sh
-~/.audit/.auditor/scripts/setup-runtime.sh
-~/.audit/.auditor/scripts/register-codex.sh
+node ./bin/cli.js setup
+node ./bin/cli.js register
 ```
 
-Or pass an explicit workspace to `install.sh`. The installer refuses to overwrite an existing `.auditor` installation. Runtime setup provisions pinned MCP/RAG dependencies under the workspace. Codex registration installs the skills and agents and registers the MCP servers; it leaves existing same-named MCP entries unchanged.
+Or pass an explicit workspace to `install.sh`. The installer refuses to overwrite an existing `.auditor` installation. Runtime setup provisions the external Immunefi MCP and audit-tool Python environments and builds the Knowledge index with Rust under the workspace. Codex registration renders agent/skill templates for the configured workspace, installs them, and reconciles same-named MCP servers; a stale registration is backed up and re-registered, while a current one is left unchanged.
 
-After reviewing configuration, enable the optional continuous serial timer:
+After reviewing configuration, enable the optional serial timer through the CLI:
 
 ```bash
-~/.audit/.auditor/scripts/enable-user-timer.sh
+node ./bin/cli.js timer
 ```
 
-The timer waits five minutes after a run completes before starting the next one. To start a run manually, use `~/.audit/.auditor/scripts/run-audit.sh`.
+The timer waits five minutes after a run completes before starting the next one. It captures the current `PATH` when enabled so systemd can find Cargo installed through rustup. To start a run manually, use `immunefy-workflow run`.
 
-## Per-asset outputs
+## Protocol preparation and audit queue
 
-The orchestrator discovers programs and assets dynamically. It stores work under `protocols/<protocol-slug>/assets/<official-asset-id>/`, reuses a source checkout only after checking its origin, and keys completed reports and run artifacts by the exact source commit. Scope-only and blocked runs do not count as completed coverage.
+A scheduled or manual run calls the Laravel Rust controller, which owns protocol selection and durable unit status in SQLite. It does one phase at a time:
+
+1. **Prepare** the active protocol. It resolves the complete official scope, writes `scope/manifest.json`, deduplicates repositories into `scope/repos.tsv`, and lets the Rust workflow clone every verified repository into `repos/` with the pinned revision and sparse checkout. It validates staged `audit-queue.tsv` rows, imports them into SQLite, and stops without running Pashov.
+2. **Audit one queued unit.** It resumes an in-progress unit before selecting a pending unit, creates an isolated worktree under `runs/`, runs exactly one Pashov pass for the selected contract with an explicit file list and `--loop 1`, judges candidates, optionally builds a minimal PoC, validates and publishes the report, and marks the database unit `done` or `blocked`.
+
+Inspect durable controller state with Laravel commands:
+
+```bash
+immunefy-workflow audit:list
+immunefy-workflow workflow:list
+immunefy-workflow workflow:show <run-id>
+```
+
+Add `--workspace <dir>` when the selected workspace is not the default.
+
+When the queue is exhausted, the run clears `state/active-protocol`; the next run selects another protocol.
+
+## Per-protocol outputs
+
+The orchestrator discovers programs and assets dynamically. It stores work under `protocols/<project-id>/`, clones each verified repository once, and keys completed reports by asset ID, exact source commit, repository slug, and contract path so same-named contracts cannot overwrite one another. Scope-only and blocked runs do not count as completed coverage for a queued unit.
 
 ## Update
 
-Update the installed workflow from this source checkout with:
+Update the installed workflow from this source checkout with Cargo and Rust 1.99 or later:
 
 ```bash
 ./update.sh
 ```
 
-An alternate workspace can be passed as the first argument. Local edits are preserved and proposed replacements are written as `.new` files for review.
+An alternate workspace can be passed as the first argument. In a git checkout, install and update select tracked payload paths and use their current working-tree contents; ignored and untracked files are excluded. Without a git checkout they copy the payload while excluding runtime artifacts such as `config.env`, `runs/`, `__pycache__`, Python bytecode, temporary files, and the generated setup/registration lockfiles. Dependency lockfiles remain part of the payload because runtime setup uses them to install pinned versions. Local edits are preserved, deleted files are not restored, files no longer shipped upstream are reported rather than deleted, and proposed replacements are written as `.new` files for review. After an update, rerun `immunefy-workflow register` so runtime templates are reconciled for the configured workspace.
+
+## Tests
+
+Run the offline smoke test from the package checkout:
+
+```bash
+./tests/smoke.sh
+```
+
+The same suite runs through npm as `npm test`.
+
+It installs into a temporary workspace and exercises template rendering, wrapper path handling, updater safety, repository preparation, and the queue lifecycle without touching the real workspace or any network service.

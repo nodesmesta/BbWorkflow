@@ -7,4 +7,11 @@ if [[ $# -gt 1 ]]; then
   exit 2
 fi
 workspace="${1:-${AUDIT_HOME:-$HOME/.audit}}"
-exec python3 "$package_root/package-manager.py" update "$package_root" "$workspace"
+if [[ "$workspace" == "~" ]]; then
+  workspace="$HOME"
+elif [[ "$workspace" == "~/"* ]]; then
+  workspace="$HOME/${workspace#~/}"
+fi
+cd -- "$package_root/rust"
+exec cargo run --quiet --manifest-path "$package_root/rust/Cargo.toml" -- \
+  package:update --package-root "$package_root" --workspace "$workspace"

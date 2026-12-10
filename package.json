@@ -1,0 +1,60 @@
+{
+  "name": "immunefy-workflow",
+  "version": "0.4.0",
+  "description": "Install and operate a per-user Immunefi smart-contract audit workflow: prepare a protocol, queue contracts, run Pashov, and write reports.",
+  "keywords": [
+    "immunefi",
+    "bug-bounty",
+    "solidity",
+    "audit",
+    "security",
+    "codex",
+    "mcp"
+  ],
+  "homepage": "https://github.com/nodesmesta/BbWorkflow",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nodesmesta/BbWorkflow.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nodesmesta/BbWorkflow/issues"
+  },
+  "license": "UNLICENSED",
+  "bin": {
+    "immunefy-workflow": "bin/cli.js",
+    "immunefy": "bin/cli.js"
+  },
+  "files": [
+    "bin/",
+    "install.sh",
+    "update.sh",
+    "VERSION",
+    "README.md",
+    "SOURCES.md",
+    "rust/",
+    "package/.auditor/",
+    "!rust/.env",
+    "!rust/storage/**",
+    "!rust/target/**",
+    "!rust/node_modules/**",
+    "!package/.auditor/**/__pycache__/",
+    "!package/.auditor/**/*.pyc",
+    "!package/.auditor/**/*.pyo",
+    "!package/.auditor/scripts/queue.py",
+    "!package/.auditor/scripts/prepare-repos.sh",
+    "!package/.auditor/providers/knowledge-rag/server.py",
+    "!package/.auditor/providers/knowledge-rag/indexer.py",
+    "!package/.auditor/providers/knowledge-rag/requirements.in",
+    "!package/.auditor/providers/knowledge-rag/requirements.lock",
+    "!package/.auditor/config.env",
+    "!package/.auditor/runs/"
+  ],
+  "engines": {
+    "node": ">=16.17"
+  },
+  "scripts": {
+    "test": "bash tests/smoke.sh",
+    "prepack": "npm --prefix rust ci && npm --prefix rust run build",
+    "prepublishOnly": "npm test"
+  }
+}

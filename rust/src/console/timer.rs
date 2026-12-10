@@ -1,0 +1,247 @@
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use laravel::console::{Console, command};
+
+use super::setup::load_shell_environment;
+
+#[command("timer:enable")]
+pub async fn enable_timer(
+    #[arg(long)] workspace: PathBuf,
+    #[arg(long)] node: PathBuf,
+    #[arg(long)] cli: PathBuf,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let workspace = absolute(&workspace)?;
+    let auditor = workspace.join(".auditor");
+    let config = auditor.join("config.env");
+    if !config.is_file() {
+        return Err(laravel::Error::msg(format!(
+            "Runtime configuration is missing; run setup:runtime first: {}",
+            config.display()
+        )));
+    }
+    let env = load_shell_environment(&config)?;
+    let default_path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    let service_path = match env.get("PATH").filter(|value| !value.trim().is_empty()) {
+        Some(path) => {
+            let absolute_entries = std::env::split_paths(path)
+                .filter(|entry| entry.is_absolute())
+                .collect::<Vec<_>>();
+            if absolute_entries.is_empty() {
+                default_path.to_owned()
+            } else {
+                std::env::join_paths(absolute_entries)
+                    .map_err(|error| laravel::Error::msg(format!("Invalid PATH: {error}")))?
+                    .into_string()
+                    .map_err(|_| laravel::Error::msg("PATH is not valid UTF-8"))?
+            }
+        }
+        None => default_path.to_owned(),
+    };
+    if service_path.contains('\n') || service_path.contains('\r') {
+        return Err(laravel::Error::msg(
+            "PATH contains a newline and cannot be written safely to the systemd unit",
+        ));
+    }
+    let audit_home = env
+        .get("AUDIT_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(workspace);
+    if !is_executable(&node) || !cli.is_file() {
+        return Err(laravel::Error::msg(
+            "Could not locate the Immunefy CLI runtime; run `immunefy-workflow timer` from its package installation.",
+        ));
+    }
+    let systemctl = resolve_executable("systemctl", &env)
+        .ok_or_else(|| laravel::Error::msg("systemctl is required to enable the user timer"))?;
+
+    let legacy_timer = "immunefi-background-audit.timer";
+    let legacy_service = "immunefi-background-audit.service";
+    if systemctl_user(&systemctl, &["is-enabled", "--quiet", legacy_timer], &env)
+        || systemctl_user(&systemctl, &["is-active", "--quiet", legacy_timer], &env)
+        || systemctl_user(&systemctl, &["is-active", "--quiet", legacy_service], &env)
+    {
+        return Err(laravel::Error::msg(format!(
+            "Legacy audit unit is still enabled or active ({legacy_timer} / {legacy_service}). Disable and stop it before enabling the workspace timer."
+        )));
+    }
+
+    let xdg = env
+        .get("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env.get("HOME")
+                .map(|home| PathBuf::from(home).join(".config"))
+        })
+        .ok_or_else(|| {
+            laravel::Error::msg("HOME or XDG_CONFIG_HOME must be set for the systemd user timer")
+        })?;
+    let unit_dir = xdg.join("systemd/user");
+    fs::create_dir_all(&unit_dir).map_err(laravel::Error::from)?;
+    let service = unit_dir.join("immunefy-audit.service");
+    let timer = unit_dir.join("immunefy-audit.timer");
+    for path in [&service, &timer] {
+        if path.exists() {
+            return Err(laravel::Error::msg(format!(
+                "Refusing to replace existing user unit: {}",
+                path.display()
+            )));
+        }
+    }
+
+    let service_text = format!(
+        "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nWorkingDirectory=\"{}\"\nEnvironment=\"AUDIT_HOME={}\"\nEnvironment=\"PATH={}\"\nEnvironmentFile=\"{}\"\nExecStart=\"{}\" \"{}\" run --workspace \"{}\"\nTimeoutStartSec=4h\n",
+        systemd_escape(&audit_home.to_string_lossy()),
+        systemd_escape(&audit_home.to_string_lossy()),
+        systemd_escape(&service_path),
+        systemd_escape(&config.to_string_lossy()),
+        systemd_escape(&node.to_string_lossy()),
+        systemd_escape(&cli.to_string_lossy()),
+        systemd_escape(&audit_home.to_string_lossy()),
+    );
+    let timer_text = "[Unit]\nDescription=Run the next Immunefy audit after the previous run finishes\n\n[Timer]\nOnBootSec=5min\nOnUnitInactiveSec=5min\nUnit=immunefy-audit.service\n\n[Install]\nWantedBy=timers.target\n";
+    create_new_unit(&service, service_text.as_bytes())?;
+    if let Err(error) = create_new_unit(&timer, timer_text.as_bytes()) {
+        let _ = fs::remove_file(&service);
+        return Err(error);
+    }
+
+    run_systemctl(&systemctl, &["daemon-reload"], &env)?;
+    run_systemctl(
+        &systemctl,
+        &["enable", "--now", "immunefy-audit.timer"],
+        &env,
+    )?;
+    if !systemctl_user(
+        &systemctl,
+        &["is-active", "--quiet", "immunefy-audit.timer"],
+        &env,
+    ) {
+        return Err(laravel::Error::msg(
+            "Timer did not become active; inspect immunefy-audit.timer with systemctl --user status.",
+        ));
+    }
+    console.success(format!(
+        "Enabled workspace timer for {}",
+        audit_home.display()
+    ));
+    Ok(())
+}
+
+fn absolute(path: &Path) -> laravel::Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path.to_owned())
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .map_err(laravel::Error::from)
+    }
+}
+
+fn resolve_executable(name: &str, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let candidate = Path::new(name);
+    if candidate.components().count() > 1 {
+        return is_executable(candidate).then(|| candidate.to_owned());
+    }
+    let path = env.get("PATH").cloned().unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|path| is_executable(path))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn systemctl_user(systemctl: &Path, args: &[&str], env: &BTreeMap<String, String>) -> bool {
+    Command::new(systemctl)
+        .arg("--user")
+        .args(args)
+        .envs(env)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn run_systemctl(
+    systemctl: &Path,
+    args: &[&str],
+    env: &BTreeMap<String, String>,
+) -> laravel::Result<()> {
+    let status = Command::new(systemctl)
+        .arg("--user")
+        .args(args)
+        .envs(env)
+        .status()
+        .map_err(|error| laravel::Error::msg(format!("Could not start systemctl: {error}")))?;
+    if !status.success() {
+        return Err(laravel::Error::msg(format!(
+            "systemctl --user {} failed with status {}",
+            args.join(" "),
+            status.code().unwrap_or(1)
+        )));
+    }
+    Ok(())
+}
+
+fn systemd_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+}
+
+fn create_new_unit(destination: &Path, contents: &[u8]) -> laravel::Result<()> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| laravel::Error::msg("Systemd unit path has no parent"))?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| laravel::Error::msg(error.to_string()))?
+        .as_nanos();
+    let name = destination
+        .file_name()
+        .ok_or_else(|| laravel::Error::msg("Systemd unit path has no file name"))?
+        .to_string_lossy();
+    let temporary = parent.join(format!(".{name}.{}.{}", std::process::id(), nonce));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(laravel::Error::from)?;
+        file.write_all(contents).map_err(laravel::Error::from)?;
+        file.sync_all().map_err(laravel::Error::from)?;
+        fs::hard_link(&temporary, destination).map_err(|error| {
+            laravel::Error::msg(format!(
+                "Refusing to overwrite user unit {}: {error}",
+                destination.display()
+            ))
+        })?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}

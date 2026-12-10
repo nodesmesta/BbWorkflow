@@ -16,10 +16,43 @@ from mcp.server.fastmcp import FastMCP
 
 
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
-DEFAULT_CORPUS = Path(__file__).resolve().parents[4] / "Knowledge" / "protocol-vulnerabilities-index"
-CORPUS = Path(os.environ.get("KNOWLEDGE_CORPUS_PATH", DEFAULT_CORPUS)).expanduser().resolve()
-DEFAULT_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-DB_PATH = Path(os.environ.get("KNOWLEDGE_RAG_DB", DEFAULT_CACHE / "immunefi-knowledge-rag" / "index.sqlite3")).expanduser().resolve()
+SERVER_PATH = Path(__file__).resolve()
+AUDITOR_DIR = SERVER_PATH.parents[2]
+SOURCE_ROOT = AUDITOR_DIR.parent.parent if AUDITOR_DIR.parent.name == "package" else None
+DEFAULT_WORKSPACE = SOURCE_ROOT or AUDITOR_DIR.parent
+WORKSPACE = Path(os.environ.get("AUDIT_HOME", DEFAULT_WORKSPACE)).expanduser().resolve()
+DATA_ROOT = Path(os.environ.get("AUDITOR_DATA_ROOT", WORKSPACE / "runtime")).expanduser().resolve()
+DEFAULT_CORPUS = DATA_ROOT / "knowledge" / "protocol-vulnerabilities-index"
+CHECKOUT_CORPUS = SOURCE_ROOT / "Knowledge" / "protocol-vulnerabilities-index" if SOURCE_ROOT else None
+
+
+def resolve_corpus() -> Path:
+    configured = os.environ.get("KNOWLEDGE_CORPUS_PATH")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    for candidate in (DEFAULT_CORPUS, CHECKOUT_CORPUS):
+        if candidate is None:
+            continue
+        if candidate.is_dir():
+            return candidate.resolve()
+    return DEFAULT_CORPUS.resolve()
+
+
+def resolve_db_path() -> Path:
+    configured = os.environ.get("KNOWLEDGE_RAG_DB")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    workspace_index = WORKSPACE / "cache" / "index.sqlite3"
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")).expanduser()
+    user_index = xdg_cache / "immunefi-knowledge-rag" / "index.sqlite3"
+    for candidate in (workspace_index, user_index):
+        if candidate.is_file():
+            return candidate.resolve()
+    return workspace_index.resolve()
+
+
+CORPUS = resolve_corpus()
+DB_PATH = resolve_db_path()
 
 TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
 STOPWORDS = {
@@ -56,8 +89,14 @@ def query_terms(query: str) -> list[str]:
 
 class KnowledgeIndex:
     def __init__(self, corpus: Path, db_path: Path):
+        if not corpus.is_dir():
+            raise RuntimeError(
+                f"Knowledge corpus is missing: {corpus}. Run setup-runtime.sh or set KNOWLEDGE_CORPUS_PATH."
+            )
         if not db_path.is_file():
-            raise RuntimeError(f"Knowledge RAG index is missing: {db_path}. Run indexer.py build first.")
+            raise RuntimeError(
+                f"Knowledge RAG index is missing: {db_path}. Run sync-knowledge-rag.sh or set KNOWLEDGE_RAG_DB."
+            )
         self.corpus = corpus
         self.db_path = db_path
         self.model = TextEmbedding(model_name=MODEL_NAME, threads=2)
@@ -106,7 +145,7 @@ class KnowledgeIndex:
                 if allowed:
                     rows = db.execute(
                         "SELECT rowid, bm25(docs_fts, 4.0, 1.0, 1.0) AS rank "
-                        "FROM docs_fts WHERE docs_fts MATCH ? AND protocol_type = ? ORDER BY rank LIMIT 80",
+                        "FROM docs_fts WHERE docs_fts MATCH ? AND protocol_type IN (?, 'general') ORDER BY rank LIMIT 80",
                         (fts_query, allowed),
                     )
                 else:
