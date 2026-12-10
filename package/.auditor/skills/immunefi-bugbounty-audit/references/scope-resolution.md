@@ -51,9 +51,9 @@ Deduplicate repositories across assets and write `protocols/<project-id>/scope/r
 slug	url	revision	sparse_paths	status
 ```
 
-For an address-only asset whose verified source exists only on an explorer, create the immutable snapshot described in [address resolution](address-resolution.md), commit it under `protocols/<project-id>/sources/`, and use the snapshot path relative to the protocol directory (`sources/<asset-id>/<chain>-<address>`) as `url` with its commit as `revision`. `prepare-repos.sh` resolves relative repository paths against the protocol directory.
+For an address-only asset whose verified source exists only on an explorer, create the immutable snapshot described in [address resolution](address-resolution.md), commit it under `protocols/<project-id>/sources/`, and use the snapshot path relative to the protocol directory (`sources/<asset-id>/<chain>-<address>`) as `url` with its commit as `revision`. The Rust preparation workflow resolves relative snapshot paths against the protocol directory.
 
-Then run `{{AUDITOR_DIR}}/scripts/prepare-repos.sh "{{AUDIT_HOME}}/protocols/<project-id>"`. The script:
+The Rust preparation workflow then:
 
 - Partial-clones each verified repository into `protocols/<project-id>/repos/<slug>/`.
 - Checks out the exact pinned revision.
@@ -77,10 +77,10 @@ unit_id	asset_id	asset_name	repo_slug	commit	contract_path	contract_name	priorit
 - Queue only `verified` mappings. Record `partial` and `unresolved` assets in the manifest and prepare report without auditing them.
 - Queue a given `repo_slug` + `commit` + `contract_path` only once. If two assets resolve to the same contract at the same revision, keep one audit unit and mark the other `skipped` with the shared unit in its blocker.
 - On re-preparation, preserve `status`, `attempts`, `report_path`, and `blocker` for unchanged `unit_id`/`commit` rows. Add new verified units as `pending`; when a commit changes, replace the row but keep the old report directory.
-- Use `scripts/queue.py` to select, update, and summarize queue rows.
+- The Rust application imports validated staging rows into its durable audit-unit database. Use `immunefy-workflow run` to advance work and `immunefy-workflow audit:list` and `immunefy-workflow workflow:list` to inspect it. The TSV remains a review artifact; do not manually select or mark units in it.
 - Give every unit a distinct `report_path`; do not let two units share one report file.
 
-Validate every row with `scripts/queue.py validate <protocol-dir>` before finishing: repository exists under `repos/`, `HEAD` matches `commit`, `contract_path` exists at that commit, `report_path` starts with `reports/<asset-id>/<commit>/`, and no duplicate audit target or report path is present.
+The Rust controller validates each imported row: repository exists under `repos/`, `HEAD` matches `commit`, `contract_path` exists at that commit, `report_path` starts with `reports/<asset-id>/<commit>/`, and audit targets/report paths are not duplicated. Keep unresolved mappings out of the staged verified queue and explain them in the manifest/report.
 
 ## Define the audit slice and stop conditions
 

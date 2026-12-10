@@ -26,7 +26,7 @@ fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
 for script in "$repo_root/install.sh" "$repo_root/update.sh" "$repo_root"/package/.auditor/scripts/*.sh; do
   bash -n "$script" || fail "bash syntax: $script"
 done
-python3 -m py_compile \
+PYTHONPYCACHEPREFIX="$work/pycache" python3 -m py_compile \
   "$repo_root/package-manager.py" \
   "$repo_root/package/.auditor/scripts/queue.py" \
   "$repo_root/package/.auditor/providers/knowledge-rag/server.py" \
@@ -152,5 +152,21 @@ if "$queue" validate "$protocol" >/dev/null 2>"$work/dup2.err"; then fail "dupli
 grep -q 'duplicate report_path' "$work/dup2.err" || fail "duplicate report_path not reported"
 cp "$work/queue-backup.tsv" "$protocol/audit-queue.tsv"
 pass "prepare, queue selection, duplicate rejection, report gating, and validation"
+
+# 6. npm CLI wrapper.
+node_bin="$(command -v node || true)"
+if [[ -n "$node_bin" ]]; then
+  [[ "$("$node_bin" "$repo_root/bin/cli.js" --version)" == "$(cat "$repo_root/VERSION")" ]] \
+    || fail "CLI version mismatch"
+  "$node_bin" "$repo_root/bin/cli.js" --help >/dev/null || fail "CLI help failed"
+  cli_ws="$work/cli-workspace"
+  "$node_bin" "$repo_root/bin/cli.js" install --workspace "$cli_ws" >/dev/null || fail "CLI install failed"
+  [[ -x "$cli_ws/.auditor/scripts/queue.py" ]] || fail "CLI install is missing the payload"
+  [[ ! -e "$cli_ws/.auditor/runs" ]] || fail "CLI install copied runs/"
+  "$node_bin" "$repo_root/bin/cli.js" doctor --workspace "$cli_ws" >/dev/null || fail "CLI doctor failed"
+  pass "npm CLI installs and diagnoses"
+else
+  pass "npm CLI skipped (node missing)"
+fi
 
 printf '\nAll smoke tests passed.\n'

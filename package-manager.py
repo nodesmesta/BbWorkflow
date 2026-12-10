@@ -56,7 +56,26 @@ def is_ignored(relative: Path) -> bool:
 
 
 def git_payload_files(package_root: Path) -> list[Path] | None:
-    """Return tracked payload files, or None when the source is not a git checkout."""
+    """Return tracked payload files, or None when the source is not its own git checkout."""
+    try:
+        toplevel = subprocess.run(
+            ["git", "-C", str(package_root), "rev-parse", "--show-toplevel"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if toplevel.returncode != 0 or not toplevel.stdout.strip():
+        return None
+    try:
+        # An npm-installed payload sits inside node_modules without its own git
+        # directory. Only treat a checkout as authoritative when it is the root
+        # of the repository, never when a parent repository happens to contain it.
+        if Path(toplevel.stdout.strip()).resolve() != package_root.resolve():
+            return None
+    except OSError:
+        return None
     try:
         result = subprocess.run(
             [

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clone or refresh every verified repository for one prepared Immunefi protocol.
+# Legacy direct repository helper. New workflows prepare repositories through Laravel Rust.
 set -euo pipefail
 
 usage() {

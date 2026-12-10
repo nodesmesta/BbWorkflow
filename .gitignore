@@ -2,6 +2,16 @@ __pycache__/
 *.py[cod]
 *.tmp.*
 
+# npm packaging artifacts.
+node_modules/
+*.tgz
+npm-debug.log*
+
+# Laravel Rust build and local runtime files.
+/rust/target/
+/rust/.env
+/rust/storage/
+
 # Runtime-only files created after installing the payload.
 package/.auditor/config.env
 package/.auditor/.lock

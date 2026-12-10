@@ -16,7 +16,7 @@ repository = "https://github.com/pashov/skills.git"
 revision = "eacfc09b365d2697b83355909d0300607e596ffc"
 
 [components]
-knowledge_rag = "bundled provider with locked dependencies"
+knowledge_rag = "Laravel Rust local hybrid indexer and MCP server"
 immunefi_mcp = "pinned upstream checkout with locked dependencies"
 solidity_auditor = "bundled Pashov workflow at pinned upstream revision"
 codex_agents = "orchestrator, scout, and audit specialist templates"

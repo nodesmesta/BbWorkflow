@@ -1,0 +1,22 @@
+# Keep the published tarball to the runtime payload only.
+__pycache__/
+*.py[cod]
+*.tmp.*
+.git/
+tests/
+node_modules/
+*.tgz
+
+# Runtime-only files created after installing the payload.
+package/.auditor/config.env
+package/.auditor/.lock
+package/.auditor/.setup.lock
+package/.auditor/.register-codex.lock
+package/.auditor/runs/
+package/.auditor/.package-manifest.tsv
+package/.auditor/scripts/queue.py
+package/.auditor/scripts/prepare-repos.sh
+package/.auditor/providers/knowledge-rag/server.py
+package/.auditor/providers/knowledge-rag/indexer.py
+package/.auditor/providers/knowledge-rag/requirements.in
+package/.auditor/providers/knowledge-rag/requirements.lock
