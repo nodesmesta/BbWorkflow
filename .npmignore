@@ -20,3 +20,5 @@ package/.auditor/providers/knowledge-rag/server.py
 package/.auditor/providers/knowledge-rag/indexer.py
 package/.auditor/providers/knowledge-rag/requirements.in
 package/.auditor/providers/knowledge-rag/requirements.lock
+
+# Do not ignore prebuilt/ here; it is included through package.json's files list.

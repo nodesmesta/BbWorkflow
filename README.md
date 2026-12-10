@@ -34,13 +34,15 @@ The Laravel Rust application is under [`rust/`](rust/README.md). It has a SQLite
 
 ## Install via npm
 
-The workflow ships as an npm package for Linux, macOS, and WSL:
+The npm package includes a prebuilt Rust executable with the ONNX Runtime linked in for Linux x64. It requires an AVX2-capable CPU and Ubuntu 24.04 or a compatible system with glibc 2.38 and libstdc++ 3.4.31 or newer:
 
 ```bash
 npm install -g bbworkflow
 ```
 
-The global npm install builds the Laravel Rust executable and bootstraps the default workspace at `~/.audit`: it installs the payload, provisions the runtime, migrates the database, and registers Codex agents, skills, and MCP servers. It requires Cargo/Rust, Python 3.11, `uv`, Git, Codex, and systemd user services. Set `AUDIT_HOME` before installation to use another workspace. Once installation finishes, control the recurring workflow with:
+The global npm install uses the bundled executable, then bootstraps the default workspace at `~/.audit`: it installs the payload, provisions the runtime, migrates the database, and registers Codex agents, skills, and MCP servers. Linux x64 installation does not need Cargo/Rust. Bootstrap still requires Python 3.11, `uv`, Git, Codex, and systemd user services. Other platforms need a compatible Cargo/Rust toolchain and build dependencies. Set `AUDIT_HOME` before installation to use another workspace. Once installation finishes, control the recurring workflow with:
+
+When packing a release, `npm pack` builds and bundles the Linux x64 executable using Docker and an Ubuntu 24.04 build environment.
 
 ```bash
 bbWorkflow start

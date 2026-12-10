@@ -1,6 +1,6 @@
 {
   "name": "bbworkflow",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Install and operate a per-user Immunefi smart-contract audit workflow: prepare a protocol, queue contracts, run Pashov, and write reports.",
   "keywords": [
     "immunefi",
@@ -33,6 +33,7 @@
     "VERSION",
     "README.md",
     "SOURCES.md",
+    "prebuilt/",
     "rust/",
     "package/.auditor/",
     "!rust/.env",
@@ -56,8 +57,10 @@
   },
   "scripts": {
     "postinstall": "node bin/postinstall.js",
+    "build:binary:linux-x64": "bash scripts/build-binary-linux-x64.sh",
+    "verify:binary": "node bin/verify-prebuilt.js",
     "test": "bash tests/smoke.sh",
-    "prepack": "npm --prefix rust ci && npm --prefix rust run build",
+    "prepack": "npm run build:binary:linux-x64 && npm run verify:binary && npm --prefix rust ci && npm --prefix rust run build",
     "prepublishOnly": "npm test"
   }
 }

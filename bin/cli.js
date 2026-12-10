@@ -67,12 +67,15 @@ function rustEnvironment(workspace, base = process.env) {
 }
 
 function rustBinaryPath() {
+  const binaryName = process.platform === 'win32' ? 'immunefy-workflow.exe' : 'immunefy-workflow';
+  const bundled = path.join(PACKAGE_ROOT, 'prebuilt', `${process.platform}-${process.arch}`, binaryName);
+  if (fs.existsSync(bundled)) return bundled;
   return path.join(
     PACKAGE_ROOT,
     'rust',
     'target',
     'release',
-    process.platform === 'win32' ? 'immunefy-workflow.exe' : 'immunefy-workflow',
+    binaryName,
   );
 }
 

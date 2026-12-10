@@ -82,15 +82,9 @@ pub async fn register_codex(
             )));
         }
     }
-    let cargo = resolve_executable("cargo", &env)
-        .ok_or_else(|| laravel::Error::msg("Rust toolchain cargo is unavailable."))?;
     let manifest = package_root.join("rust/Cargo.toml");
-    if !manifest.is_file() {
-        return Err(laravel::Error::msg(format!(
-            "Rust MCP manifest is missing: {}",
-            manifest.display()
-        )));
-    }
+    let (knowledge_program, knowledge_args) =
+        knowledge_server_command(&package_root, &manifest, &env)?;
     for name in AGENTS {
         let source = auditor.join(format!("agents/{name}.toml"));
         if !source.is_file() {
@@ -164,14 +158,6 @@ pub async fn register_codex(
             format!("{immunefi_dir}/immunefi.py"),
         ],
     )?;
-    let knowledge_args = vec![
-        "run".to_owned(),
-        "--quiet".to_owned(),
-        "--manifest-path".to_owned(),
-        manifest.to_string_lossy().into_owned(),
-        "--".to_owned(),
-        "knowledge:mcp".to_owned(),
-    ];
     let knowledge_env = BTreeMap::from([
         (
             "KNOWLEDGE_CORPUS_PATH".to_owned(),
@@ -188,38 +174,34 @@ pub async fn register_codex(
             env.get("AUDITOR_DATA_ROOT").cloned().unwrap_or_default(),
         ),
     ]);
+    let mut knowledge_add_args = vec![
+        "--env".to_owned(),
+        format!("KNOWLEDGE_CORPUS_PATH={knowledge_corpus}"),
+        "--env".to_owned(),
+        format!("KNOWLEDGE_RAG_DB={knowledge_db}"),
+        "--env".to_owned(),
+        format!("FASTEMBED_CACHE_DIR={model_cache}"),
+        "--env".to_owned(),
+        format!("AUDIT_HOME={}", audit_home.display()),
+        "--env".to_owned(),
+        format!(
+            "AUDITOR_DATA_ROOT={}",
+            env.get("AUDITOR_DATA_ROOT")
+                .map(String::as_str)
+                .unwrap_or("")
+        ),
+        "--".to_owned(),
+    ];
+    knowledge_add_args.extend(knowledge_args.iter().cloned());
     reconcile_mcp(
         &codex,
         &codex_home,
         &mut config_backed_up,
         "knowledge-rag",
-        cargo.to_string_lossy().as_ref(),
+        knowledge_program.to_string_lossy().as_ref(),
         &knowledge_args,
         &knowledge_env,
-        &[
-            "--env".to_owned(),
-            format!("KNOWLEDGE_CORPUS_PATH={knowledge_corpus}"),
-            "--env".to_owned(),
-            format!("KNOWLEDGE_RAG_DB={knowledge_db}"),
-            "--env".to_owned(),
-            format!("FASTEMBED_CACHE_DIR={model_cache}"),
-            "--env".to_owned(),
-            format!("AUDIT_HOME={}", audit_home.display()),
-            "--env".to_owned(),
-            format!(
-                "AUDITOR_DATA_ROOT={}",
-                env.get("AUDITOR_DATA_ROOT")
-                    .map(String::as_str)
-                    .unwrap_or("")
-            ),
-            "--".to_owned(),
-            knowledge_args[0].clone(),
-            knowledge_args[1].clone(),
-            knowledge_args[2].clone(),
-            knowledge_args[3].clone(),
-            knowledge_args[4].clone(),
-            knowledge_args[5].clone(),
-        ],
+        &knowledge_add_args,
     )?;
 
     console.success(format!(
@@ -229,6 +211,58 @@ pub async fn register_codex(
     console
         .line("Start a fresh Codex session to load newly registered servers, skills, and agents.");
     Ok(())
+}
+
+fn knowledge_server_command(
+    package_root: &Path,
+    manifest: &Path,
+    env: &BTreeMap<String, String>,
+) -> laravel::Result<(PathBuf, Vec<String>)> {
+    let npm_platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    let npm_arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let executable = if npm_platform == "win32" {
+        "immunefy-workflow.exe"
+    } else {
+        "immunefy-workflow"
+    };
+    let candidates = [
+        package_root
+            .join("prebuilt")
+            .join(format!("{npm_platform}-{npm_arch}"))
+            .join(executable),
+        package_root.join("rust/target/release").join(executable),
+    ];
+    if let Some(binary) = candidates.into_iter().find(|candidate| candidate.is_file()) {
+        return Ok((binary, vec!["knowledge:mcp".to_owned()]));
+    }
+
+    if !manifest.is_file() {
+        return Err(laravel::Error::msg(format!(
+            "Rust MCP manifest is missing: {}",
+            manifest.display()
+        )));
+    }
+    let cargo = resolve_executable("cargo", env)
+        .ok_or_else(|| laravel::Error::msg("Bundled Rust executable and Cargo are unavailable."))?;
+    Ok((
+        cargo,
+        vec![
+            "run".to_owned(),
+            "--quiet".to_owned(),
+            "--manifest-path".to_owned(),
+            manifest.to_string_lossy().into_owned(),
+            "--".to_owned(),
+            "knowledge:mcp".to_owned(),
+        ],
+    ))
 }
 
 fn absolute(path: &Path) -> laravel::Result<PathBuf> {

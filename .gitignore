@@ -11,6 +11,8 @@ npm-debug.log*
 /rust/target/
 /rust/.env
 /rust/storage/
+/prebuilt/
+/.build-cache/
 
 # Runtime-only files created after installing the payload.
 package/.auditor/config.env
