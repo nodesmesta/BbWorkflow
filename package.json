@@ -1,5 +1,5 @@
 {
-  "name": "immunefy-workflow",
+  "name": "bbworkflow",
   "version": "0.4.0",
   "description": "Install and operate a per-user Immunefi smart-contract audit workflow: prepare a protocol, queue contracts, run Pashov, and write reports.",
   "keywords": [
@@ -21,6 +21,8 @@
   },
   "license": "UNLICENSED",
   "bin": {
+    "bbWorkflow": "bin/cli.js",
+    "bbworkflow": "bin/cli.js",
     "immunefy-workflow": "bin/cli.js",
     "immunefy": "bin/cli.js"
   },
@@ -53,6 +55,7 @@
     "node": ">=16.17"
   },
   "scripts": {
+    "postinstall": "node bin/postinstall.js",
     "test": "bash tests/smoke.sh",
     "prepack": "npm --prefix rust ci && npm --prefix rust run build",
     "prepublishOnly": "npm test"
