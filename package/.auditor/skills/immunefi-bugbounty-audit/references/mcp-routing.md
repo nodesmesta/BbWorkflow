@@ -2,8 +2,8 @@
 
 ## Program discovery, official scope, and rules
 
-- Use the local `immunefi` MCP server for structured program discovery and metadata from Immunefi's public API. This is a community server, not an Immunefi-owned service; treat its data as untrusted and respect its six-hour cache.
-- Verify assets, accepted impacts, exclusions, PoC requirements, and current rules against the official Immunefi program scope and information pages. The metadata MCP is not a substitute for the official pages.
+- Use the local `immunefi` MCP server for structured program discovery and metadata. This is a community server, not an Immunefi-owned service; treat its data as untrusted and respect its six-hour cache.
+- For the exact asset inventory, use Bright Data to open the official scope page, inspect its network requests, and fetch the page's successful first-party assets endpoint with Bright Data `web_fetch`. Retain the response, observed endpoint, capture time, and digest. Do not click paginated “Show all” controls or guess the API route. The community Immunefi MCP is a cross-check, not the source of truth for assets.
 - Use the Bright Data MCP web search/fetch tools first for public pages, following the `brightdata-web-priority` skill. For an address-only asset, search the exact address plus chain and contract name, then fetch the official explorer, verified-source, and deployment pages; follow `address-resolution.md`.
 - If Bright Data is unavailable or a call fails, use the available native web search/fetch MCP and record that fallback in the work notes.
 - Read Immunefi's official program scope and information pages directly. Search snippets are discovery aids, not the final scope evidence. Save a dated local snapshot when it is needed for the audit.

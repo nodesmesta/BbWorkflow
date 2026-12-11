@@ -587,10 +587,21 @@ fn import_repositories(protocol_dir: &Path) -> laravel::Result<Vec<LegacyReposit
         let slug = field(slug_column).to_owned();
         let url = field(url_column).to_owned();
         let requested_revision = field(revision_column).to_owned();
-        if slug.is_empty() || url.is_empty() || requested_revision.is_empty() {
+        let source_status = status_column.map(field).unwrap_or("verified").to_owned();
+        if !["verified", "partial", "unresolved"].contains(&source_status.as_str()) {
+            return Err(laravel::Error::msg(format!(
+                "scope/repos.tsv contains an invalid mapping status: {source_status}"
+            )));
+        }
+        if slug.is_empty() || url.is_empty() {
             return Err(laravel::Error::msg(
-                "scope/repos.tsv contains a row missing slug, url, or revision",
+                "scope/repos.tsv contains a row missing slug or url",
             ));
+        }
+        if source_status == "verified" && requested_revision.is_empty() {
+            return Err(laravel::Error::msg(format!(
+                "Verified repository {slug} is missing its requested revision"
+            )));
         }
         if !valid_repo_slug(&slug) {
             return Err(laravel::Error::msg(format!(
@@ -609,7 +620,6 @@ fn import_repositories(protocol_dir: &Path) -> laravel::Result<Vec<LegacyReposit
                 "scope/repos.tsv contains a duplicate pinned repository: {slug}@{revision}"
             )));
         }
-        let source_status = status_column.map(field).unwrap_or("verified").to_owned();
         repositories.push(LegacyRepository {
             slug,
             url,
@@ -1208,4 +1218,63 @@ fn valid_repo_slug(value: &str) -> bool {
 
 fn is_commit_hash(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::import_repositories;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct TempProtocol(PathBuf);
+
+    impl TempProtocol {
+        fn new(repositories_tsv: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after the Unix epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "bbworkflow-repository-import-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir_all(root.join("scope")).expect("create temp protocol scope");
+            fs::write(root.join("scope/repos.tsv"), repositories_tsv)
+                .expect("write temp repository table");
+            Self(root)
+        }
+    }
+
+    impl Drop for TempProtocol {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn imports_partial_repository_without_revision_as_unresolved() {
+        let protocol = TempProtocol::new(
+            "slug\turl\trevision\tsparse_paths\tstatus\nexample\thttps://github.com/example/contracts\t\t\tpartial\n",
+        );
+
+        let repositories = import_repositories(&protocol.0).expect("import partial repository");
+
+        assert_eq!(repositories.len(), 1);
+        assert_eq!(repositories[0].slug, "example");
+        assert_eq!(repositories[0].requested_revision, "");
+        assert_eq!(repositories[0].revision, "");
+        assert_eq!(repositories[0].status, "unresolved");
+        assert!(repositories[0].blocker.is_some());
+    }
+
+    #[test]
+    fn rejects_verified_repository_without_revision() {
+        let protocol = TempProtocol::new(
+            "slug\turl\trevision\tsparse_paths\tstatus\nexample\thttps://github.com/example/contracts\t\t\tverified\n",
+        );
+
+        let result = import_repositories(&protocol.0);
+
+        assert!(result.is_err());
+    }
 }

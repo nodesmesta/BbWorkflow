@@ -32,11 +32,11 @@ const DISCOVERY_OUTPUT_SCHEMA: &str = r#"{
   "properties": {
     "project_id": {"type": "string", "minLength": 1},
     "name": {"type": "string", "minLength": 1},
-    "program_url": {"type": "string", "format": "uri"},
-    "scope_url": {"type": "string", "format": "uri"},
-    "checked_at": {"type": "string", "format": "date-time"},
+    "program_url": {"type": "string", "minLength": 1},
+    "scope_url": {"type": "string", "minLength": 1},
+    "checked_at": {"type": "string", "minLength": 1},
     "rationale": {"type": "string", "minLength": 1},
-    "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "format": "uri"}}
+    "evidence": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
   }
 }"#;
 
@@ -103,6 +103,8 @@ async fn discover_candidate(
     let result = Process::new([
         codex.as_str(),
         "exec",
+        "-c",
+        "approval_policy=\"never\"",
         "--sandbox",
         "read-only",
         "--skip-git-repo-check",

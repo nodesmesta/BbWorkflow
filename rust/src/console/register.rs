@@ -192,6 +192,7 @@ pub async fn register_codex(
         ),
         "--".to_owned(),
     ];
+    knowledge_add_args.push(knowledge_program.to_string_lossy().into_owned());
     knowledge_add_args.extend(knowledge_args.iter().cloned());
     reconcile_mcp(
         &codex,

@@ -36,7 +36,12 @@ impl PrepareRepositoriesWorkflow {
                 repository_plan(self.protocol_id),
             )
             .await?;
-        let protocol = Protocol::find_or_fail(self.protocol_id).await?;
+        let project_id = run
+            .step(
+                "load-protocol-project-id",
+                load_protocol_project_id(self.protocol_id),
+            )
+            .await?;
         run.step(
             "mark-preparing-repositories",
             claim_repository_preparation(self.protocol_id, &workflow_id),
@@ -50,7 +55,7 @@ impl PrepareRepositoriesWorkflow {
                 prepare_repository(
                     repository,
                     &self.workspace,
-                    &protocol.project_id,
+                    &project_id,
                     run.id().to_string(),
                 ),
             )
@@ -59,7 +64,7 @@ impl PrepareRepositoriesWorkflow {
 
         run.step(
             "write-verified-pin-lock",
-            write_pin_lock(self.protocol_id, &self.workspace, &protocol.project_id),
+            write_pin_lock(self.protocol_id, &self.workspace, &project_id),
         )
         .await?;
 
@@ -74,6 +79,16 @@ impl PrepareRepositoriesWorkflow {
     async fn failed(self, error: &laravel::Error) {
         tracing::error!(protocol_id = self.protocol_id, %error, "Repository preparation failed");
     }
+}
+
+async fn load_protocol_project_id(protocol_id: i64) -> laravel::Result<String> {
+    let protocol = Protocol::find_or_fail(protocol_id).await?;
+    if !safe_segment(&protocol.project_id) {
+        return Err(laravel::Error::msg(
+            "Protocol ID is not a safe workspace directory name",
+        ));
+    }
+    Ok(protocol.project_id)
 }
 
 pub(crate) async fn write_pin_lock(
