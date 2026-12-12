@@ -7,13 +7,24 @@ use std::process::{Command, Output, Stdio};
 
 use laravel::console::{Console, command};
 
-const MCP_URL: &str = "https://github.com/infosec-us-team/Immunefi-MCP-Server-Unofficial.git";
-const MCP_COMMIT: &str = "d29e6b3f202b0d7eb65f81dec1fe2cc64c848dd6";
-const KNOWLEDGE_URL: &str = "https://github.com/kadenzipfel/protocol-vulnerabilities-index.git";
+const SOURCE_CONFIG_KEYS: &[&str] = &[
+    "AUDITOR_IMMUNEFI_MCP_URL",
+    "AUDITOR_IMMUNEFI_MCP_COMMIT",
+    "AUDITOR_KNOWLEDGE_SOURCE_URL",
+    "AUDITOR_KNOWLEDGE_BRANCH",
+    "AUDITOR_KNOWLEDGE_THREADS",
+    "AUDITOR_KNOWLEDGE_BATCH_SIZE",
+    "AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB",
+    "AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB",
+    "AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB",
+    "AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE",
+    "AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE",
+];
 
 #[command("setup:runtime")]
 pub async fn setup_runtime(
     #[arg(long)] workspace: PathBuf,
+    #[arg(long)] package_root: Option<PathBuf>,
     #[arg(long)] node: Option<PathBuf>,
     #[arg(long)] cli: Option<PathBuf>,
     console: &mut Console,
@@ -34,6 +45,28 @@ pub async fn setup_runtime(
 
     let _lock = SetupLock::acquire(auditor.join(".setup.lock"))?;
     let mut env = load_shell_environment(&config)?;
+    let workspace_template = auditor.join("config.env.example");
+    let package_template = package_root
+        .map(|root| root.join("package/.auditor/config.env.example"))
+        .filter(|path| path.is_file());
+    let template = package_template.as_deref().unwrap_or(&workspace_template);
+    let template_env = load_shell_environment(template)?;
+    for key in SOURCE_CONFIG_KEYS {
+        if env.get(*key).is_none_or(String::is_empty) {
+            if let Some(value) = template_env.get(*key).filter(|value| !value.is_empty()) {
+                env.insert((*key).to_owned(), value.clone());
+            }
+        }
+    }
+    let mcp_url = configured_value(&env, "AUDITOR_IMMUNEFI_MCP_URL")?;
+    let mcp_commit = configured_value(&env, "AUDITOR_IMMUNEFI_MCP_COMMIT")?;
+    let knowledge_url = configured_value(&env, "AUDITOR_KNOWLEDGE_SOURCE_URL")?;
+    let knowledge_branch = configured_value(&env, "AUDITOR_KNOWLEDGE_BRANCH")?;
+    if !is_full_commit_hash(&mcp_commit) {
+        return Err(laravel::Error::msg(
+            "AUDITOR_IMMUNEFI_MCP_COMMIT must be a full 40-character Git commit hash.",
+        ));
+    }
     env.entry("AUDIT_HOME".to_owned())
         .or_insert_with(|| workspace.to_string_lossy().into_owned());
     if env.get("AUDIT_HOME").is_none_or(String::is_empty) {
@@ -58,6 +91,11 @@ pub async fn setup_runtime(
     let git = resolve_executable("git", &env).ok_or_else(|| {
         laravel::Error::msg("git is required to fetch the pinned MCP source and Knowledge corpus")
     })?;
+    git_output(
+        &git,
+        &["check-ref-format", "--branch", &knowledge_branch],
+        &env,
+    )?;
     let configured_codex = env
         .get("AUDITOR_CODEX_BIN")
         .filter(|value| !value.is_empty())
@@ -109,7 +147,11 @@ pub async fn setup_runtime(
         }
         run_inherited(
             &git,
-            &["clone".into(), MCP_URL.into(), mcp_dir.as_os_str().into()],
+            &[
+                "clone".into(),
+                mcp_url.clone().into(),
+                mcp_dir.as_os_str().into(),
+            ],
             &env,
         )?;
         run_inherited(
@@ -119,7 +161,7 @@ pub async fn setup_runtime(
                 mcp_dir.as_os_str().into(),
                 "checkout".into(),
                 "--detach".into(),
-                MCP_COMMIT.into(),
+                mcp_commit.as_str().into(),
             ],
             &env,
         )?;
@@ -135,7 +177,7 @@ pub async fn setup_runtime(
             ],
             &env,
         )?;
-        if origin.trim() != MCP_URL {
+        if origin.trim() != mcp_url {
             return Err(laravel::Error::msg(format!(
                 "Existing MCP source has an unexpected origin: {}",
                 mcp_dir.display()
@@ -169,7 +211,7 @@ pub async fn setup_runtime(
         ],
         &env,
     )?;
-    if head.trim() != MCP_COMMIT {
+    if head.trim() != mcp_commit {
         let pinned_commit_available = git_output(
             &git,
             &[
@@ -177,7 +219,7 @@ pub async fn setup_runtime(
                 mcp_dir.to_str().unwrap_or_default(),
                 "cat-file",
                 "-e",
-                &format!("{MCP_COMMIT}^{{commit}}"),
+                &format!("{mcp_commit}^{{commit}}"),
             ],
             &env,
         )
@@ -191,7 +233,7 @@ pub async fn setup_runtime(
                     "fetch".into(),
                     "--filter=blob:none".into(),
                     "origin".into(),
-                    MCP_COMMIT.into(),
+                    mcp_commit.as_str().into(),
                 ],
                 &env,
             )?;
@@ -203,7 +245,7 @@ pub async fn setup_runtime(
                 mcp_dir.as_os_str().into(),
                 "checkout".into(),
                 "--detach".into(),
-                MCP_COMMIT.into(),
+                mcp_commit.as_str().into(),
             ],
             &env,
         )?;
@@ -218,9 +260,9 @@ pub async fn setup_runtime(
         ],
         &env,
     )?;
-    if head.trim() != MCP_COMMIT {
+    if head.trim() != mcp_commit {
         return Err(laravel::Error::msg(format!(
-            "Immunefi MCP source is not at pinned revision {MCP_COMMIT}."
+            "Immunefi MCP source is not at pinned revision {mcp_commit}."
         )));
     }
     let corpus_exists = regular_directory_exists(&corpus, "Knowledge corpus")?;
@@ -247,9 +289,9 @@ pub async fn setup_runtime(
             &[
                 "clone".into(),
                 "--branch".into(),
-                "main".into(),
+                knowledge_branch.clone().into(),
                 "--single-branch".into(),
-                KNOWLEDGE_URL.into(),
+                knowledge_url.clone().into(),
                 corpus.as_os_str().into(),
             ],
             &env,
@@ -344,11 +386,72 @@ pub async fn setup_runtime(
             "AUDITOR_IMMUNEFI_MCP_PYTHON",
             mcp_venv.join("bin/python").to_string_lossy().into_owned(),
         ),
+        ("AUDITOR_IMMUNEFI_MCP_URL", mcp_url),
+        ("AUDITOR_IMMUNEFI_MCP_COMMIT", mcp_commit),
+        ("AUDITOR_KNOWLEDGE_SOURCE_URL", knowledge_url),
+        ("AUDITOR_KNOWLEDGE_BRANCH", knowledge_branch),
+        (
+            "AUDITOR_KNOWLEDGE_THREADS",
+            env.get("AUDITOR_KNOWLEDGE_THREADS")
+                .cloned()
+                .unwrap_or_else(|| "auto".to_owned()),
+        ),
+        (
+            "AUDITOR_KNOWLEDGE_BATCH_SIZE",
+            env.get("AUDITOR_KNOWLEDGE_BATCH_SIZE")
+                .cloned()
+                .unwrap_or_else(|| "auto".to_owned()),
+        ),
+        (
+            "AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB",
+            env.get("AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB")
+                .cloned()
+                .unwrap_or_else(|| "2".to_owned()),
+        ),
+        (
+            "AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB",
+            env.get("AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB")
+                .cloned()
+                .unwrap_or_else(|| "4".to_owned()),
+        ),
+        (
+            "AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB",
+            env.get("AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB")
+                .cloned()
+                .unwrap_or_else(|| "256".to_owned()),
+        ),
+        (
+            "AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE",
+            env.get("AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE")
+                .cloned()
+                .unwrap_or_else(|| "8".to_owned()),
+        ),
+        (
+            "AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE",
+            env.get("AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE")
+                .cloned()
+                .unwrap_or_else(|| "128".to_owned()),
+        ),
     ];
-    write_config_defaults(&config, &auditor.join("config.env.example"), &defaults)?;
+    write_config_defaults(&config, template, &defaults)?;
 
     let configured_env = load_shell_environment(&config)?;
-    let sync_result = crate::workflows::knowledge::sync_knowledge(&configured_env, None).await?;
+    let sync_result = match crate::workflows::knowledge::sync_knowledge(&configured_env, None).await
+    {
+        Ok(result) => result,
+        Err(error)
+            if error
+                .to_string()
+                .starts_with(crate::knowledge::INDEX_MEMORY_DEFERRED_PREFIX) =>
+        {
+            let message = error.to_string();
+            console.warn(message.clone());
+            format!(
+                "Knowledge RAG index is pending. Runtime setup completed; rerun `bbWorkflow knowledge:sync` when memory is available.\n{message}"
+            )
+        }
+        Err(error) => return Err(error),
+    };
     console.success(format!(
         "Runtime dependencies installed under {}",
         data_root.display()
@@ -367,6 +470,18 @@ fn absolute(path: &Path) -> laravel::Result<PathBuf> {
             .map(|cwd| cwd.join(path))
             .map_err(laravel::Error::from)
     }
+}
+
+fn configured_value(environment: &BTreeMap<String, String>, key: &str) -> laravel::Result<String> {
+    environment
+        .get(key)
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+        .ok_or_else(|| laravel::Error::msg(format!("Missing required setting {key}.")))
+}
+
+fn is_full_commit_hash(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn configured_path(env: &BTreeMap<String, String>, key: &str, fallback: PathBuf) -> PathBuf {

@@ -302,6 +302,8 @@ function commandSetup(workspace) {
       'setup:runtime',
       '--workspace',
       workspace,
+      '--package-root',
+      PACKAGE_ROOT,
       '--node',
       process.execPath,
       '--cli',

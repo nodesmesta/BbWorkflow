@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,6 +13,9 @@ const MODEL_NAME: &str = "BAAI/bge-small-en-v1.5";
 const EMBEDDING_DIM: usize = 384;
 const MAX_EMBED_CHARS: usize = 1400;
 const MAX_EXCERPT_CHARS: usize = 1800;
+const GIB: u64 = 1024 * 1024 * 1024;
+const PACKAGE_CONFIG_TEMPLATE: &str = include_str!("../../package/.auditor/config.env.example");
+pub const INDEX_MEMORY_DEFERRED_PREFIX: &str = "Knowledge index deferred:";
 const STOPWORDS: &[&str] = &[
     "about", "after", "again", "against", "also", "because", "before", "being", "between", "could",
     "does", "from", "have", "into", "over", "same", "should", "such", "than", "that", "their",
@@ -46,6 +49,117 @@ struct IndexedDocument {
     embedding: Vec<f32>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EmbeddingResources {
+    threads: usize,
+    batch_size: usize,
+    available_memory: Option<u64>,
+    minimum_memory: u64,
+}
+
+impl EmbeddingResources {
+    fn from_environment(environment: &BTreeMap<String, String>) -> laravel::Result<Self> {
+        let available_memory = available_memory_bytes();
+        let cpu_count = effective_cpu_count();
+        let minimum_memory_gib =
+            configured_positive_u64(environment, "AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB")?
+                .ok_or_else(|| missing_package_default("AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB"))?;
+        let minimum_memory = minimum_memory_gib.checked_mul(GIB).ok_or_else(|| {
+            laravel::Error::msg("Configured Knowledge memory limit is too large.")
+        })?;
+        let memory_per_thread =
+            configured_positive_u64(environment, "AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB")?
+                .ok_or_else(|| missing_package_default("AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB"))?
+                .checked_mul(GIB)
+                .ok_or_else(|| {
+                    laravel::Error::msg("Configured per-thread memory budget is too large.")
+                })?;
+        let memory_per_batch_item =
+            configured_positive_u64(environment, "AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB")?
+                .ok_or_else(|| missing_package_default("AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB"))?
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| {
+                    laravel::Error::msg("Configured per-batch memory budget is too large.")
+                })?;
+        let minimum_batch_size =
+            configured_positive_usize(environment, "AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE")?
+                .ok_or_else(|| missing_package_default("AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE"))?;
+        let maximum_batch_size =
+            configured_positive_usize(environment, "AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE")?
+                .ok_or_else(|| missing_package_default("AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE"))?;
+        if maximum_batch_size < minimum_batch_size {
+            return Err(laravel::Error::msg(
+                "AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE must be at least AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE.",
+            ));
+        }
+        Ok(Self::select(
+            available_memory,
+            cpu_count,
+            minimum_memory,
+            memory_per_thread,
+            memory_per_batch_item,
+            minimum_batch_size,
+            maximum_batch_size,
+            configured_positive_usize(environment, "AUDITOR_KNOWLEDGE_THREADS")?,
+            configured_positive_usize(environment, "AUDITOR_KNOWLEDGE_BATCH_SIZE")?,
+        ))
+    }
+
+    fn select(
+        available_memory: Option<u64>,
+        cpu_count: usize,
+        minimum_memory: u64,
+        memory_per_thread: u64,
+        memory_per_batch_item: u64,
+        minimum_batch_size: usize,
+        maximum_batch_size: usize,
+        requested_threads: Option<usize>,
+        requested_batch_size: Option<usize>,
+    ) -> Self {
+        let cpu_count = cpu_count.max(1);
+        let memory_thread_limit = available_memory
+            .map(|available| (available / memory_per_thread).max(1) as usize)
+            .unwrap_or(1);
+        let automatic_threads = cpu_count.min(memory_thread_limit).max(1);
+        let automatic_batch = available_memory
+            .map(|available| {
+                (available / memory_per_batch_item)
+                    .clamp(minimum_batch_size as u64, maximum_batch_size as u64)
+                    as usize
+            })
+            .unwrap_or(minimum_batch_size);
+        let threads = requested_threads
+            .unwrap_or(automatic_threads)
+            .min(automatic_threads)
+            .max(1);
+        let batch_size = requested_batch_size
+            .unwrap_or(automatic_batch)
+            .min(automatic_batch)
+            .max(1);
+
+        Self {
+            threads,
+            batch_size,
+            available_memory,
+            minimum_memory,
+        }
+    }
+
+    fn ensure_index_memory(self) -> laravel::Result<()> {
+        let Some(available) = self.available_memory else {
+            return Ok(());
+        };
+        if available >= self.minimum_memory {
+            return Ok(());
+        }
+        Err(laravel::Error::msg(format!(
+            "{INDEX_MEMORY_DEFERRED_PREFIX} only {:.1} GiB is available; indexing requires at least {:.1} GiB. Runtime setup can continue. Close memory-heavy applications, then rerun `bbWorkflow knowledge:sync`.",
+            available as f64 / GIB as f64,
+            self.minimum_memory as f64 / GIB as f64,
+        )))
+    }
+}
+
 pub struct KnowledgeIndex {
     db_path: PathBuf,
     documents: Vec<IndexedDocument>,
@@ -77,7 +191,12 @@ pub fn source_fingerprint(corpus: &Path) -> laravel::Result<String> {
         .collect())
 }
 
-pub fn build_index(corpus: &Path, db_path: &Path, model_cache: &Path) -> laravel::Result<String> {
+pub fn build_index(
+    corpus: &Path,
+    db_path: &Path,
+    model_cache: &Path,
+    environment: &BTreeMap<String, String>,
+) -> laravel::Result<String> {
     let corpus = corpus.canonicalize().map_err(|error| {
         laravel::Error::msg(format!("Knowledge corpus is unavailable: {error}"))
     })?;
@@ -94,6 +213,8 @@ pub fn build_index(corpus: &Path, db_path: &Path, model_cache: &Path) -> laravel
             db_path.display()
         ));
     }
+    let resources = EmbeddingResources::from_environment(environment)?;
+    resources.ensure_index_memory()?;
 
     let documents = collect_documents(&corpus)?;
     if documents.is_empty() {
@@ -109,6 +230,7 @@ pub fn build_index(corpus: &Path, db_path: &Path, model_cache: &Path) -> laravel
     let mut model = TextEmbedding::try_new(
         TextInitOptions::new(EmbeddingModel::BGESmallENV15)
             .with_cache_dir(model_cache.to_owned())
+            .with_intra_threads(resources.threads)
             .with_show_download_progress(true),
     )
     .map_err(|error| {
@@ -117,7 +239,14 @@ pub fn build_index(corpus: &Path, db_path: &Path, model_cache: &Path) -> laravel
         ))
     })?;
     let temp_path = temporary_database_path(db_path)?;
-    let result = build_database(&mut model, &documents, &corpus, &fingerprint, &temp_path);
+    let result = build_database(
+        &mut model,
+        &documents,
+        &corpus,
+        &fingerprint,
+        &temp_path,
+        resources.batch_size,
+    );
     if let Err(error) = result {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
@@ -136,7 +265,12 @@ pub fn build_index(corpus: &Path, db_path: &Path, model_cache: &Path) -> laravel
 }
 
 impl KnowledgeIndex {
-    pub fn open(corpus: PathBuf, db_path: PathBuf, model_cache: PathBuf) -> laravel::Result<Self> {
+    pub fn open(
+        corpus: PathBuf,
+        db_path: PathBuf,
+        model_cache: PathBuf,
+        environment: &BTreeMap<String, String>,
+    ) -> laravel::Result<Self> {
         if !corpus.is_dir() {
             return Err(laravel::Error::msg(format!(
                 "Knowledge corpus is missing: {}. Run setup:runtime or set KNOWLEDGE_CORPUS_PATH.",
@@ -199,9 +333,11 @@ impl KnowledgeIndex {
             ));
         }
         fs::create_dir_all(&model_cache).map_err(laravel::Error::from)?;
+        let resources = EmbeddingResources::from_environment(environment)?;
         let model = TextEmbedding::try_new(
             TextInitOptions::new(EmbeddingModel::BGESmallENV15)
                 .with_cache_dir(model_cache)
+                .with_intra_threads(resources.threads)
                 .with_show_download_progress(true),
         )
         .map_err(|error| {
@@ -370,6 +506,7 @@ fn build_database(
     corpus: &Path,
     fingerprint: &str,
     destination: &Path,
+    batch_size: usize,
 ) -> laravel::Result<()> {
     let mut connection = Connection::open(destination).map_err(laravel::Error::from)?;
     connection
@@ -393,7 +530,7 @@ fn build_database(
         )
         .map_err(laravel::Error::from)?;
     let tx = connection.transaction().map_err(laravel::Error::from)?;
-    for batch in documents.chunks(128) {
+    for batch in documents.chunks(batch_size) {
         let embedding_texts = batch
             .iter()
             .map(|document| document.embed_text.as_str())
@@ -446,6 +583,197 @@ fn build_database(
         .map_err(laravel::Error::from)?;
     }
     tx.commit().map_err(laravel::Error::from)
+}
+
+fn available_memory_bytes() -> Option<u64> {
+    let system_available = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|contents| {
+            contents.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name != "MemAvailable" {
+                    return None;
+                }
+                let kib = value.split_whitespace().next()?.parse::<u64>().ok()?;
+                Some(kib.saturating_mul(1024))
+            })
+        });
+    let cgroup_available = cgroup_path(None)
+        .and_then(|path| {
+            cgroup_available_memory(&path.join("memory.max"), &path.join("memory.current"))
+        })
+        .or_else(|| {
+            cgroup_path(Some("memory")).and_then(|path| {
+                cgroup_available_memory(
+                    &path.join("memory.limit_in_bytes"),
+                    &path.join("memory.usage_in_bytes"),
+                )
+            })
+        })
+        .or_else(|| {
+            cgroup_available_memory(
+                Path::new("/sys/fs/cgroup/memory.max"),
+                Path::new("/sys/fs/cgroup/memory.current"),
+            )
+        });
+    [system_available, cgroup_available]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
+fn cgroup_available_memory(limit_path: &Path, usage_path: &Path) -> Option<u64> {
+    let limit = fs::read_to_string(limit_path)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    if limit >= (1_u64 << 60) {
+        return None;
+    }
+    let usage = fs::read_to_string(usage_path)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    Some(limit.saturating_sub(usage))
+}
+
+fn cgroup_path(controller: Option<&str>) -> Option<PathBuf> {
+    let memberships = fs::read_to_string("/proc/self/cgroup").ok()?;
+    for line in memberships.lines() {
+        let mut fields = line.splitn(3, ':');
+        let hierarchy = fields.next()?;
+        let controllers = fields.next()?;
+        let relative = fields.next()?;
+        let is_v2 = hierarchy == "0" && controllers.is_empty();
+        let matches_controller = controller
+            .is_some_and(|controller| controllers.split(',').any(|item| item == controller));
+        if (controller.is_none() && is_v2) || matches_controller {
+            let relative = Path::new(relative.trim_start_matches('/'));
+            if relative
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                return None;
+            }
+            let mount = if is_v2 || controller.is_none() {
+                PathBuf::from("/sys/fs/cgroup")
+            } else {
+                PathBuf::from("/sys/fs/cgroup").join(controller.unwrap_or_default())
+            };
+            return Some(mount.join(relative));
+        }
+    }
+    None
+}
+
+fn effective_cpu_count() -> usize {
+    let host_limit = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .max(1);
+    let quota = cgroup_cpu_quota().unwrap_or(host_limit);
+    host_limit.min(quota).max(1)
+}
+
+fn cgroup_cpu_quota() -> Option<usize> {
+    let v2_path = cgroup_path(None).and_then(|path| fs::read_to_string(path.join("cpu.max")).ok());
+    if let Some(contents) = v2_path {
+        let mut fields = contents.split_whitespace();
+        let quota = fields.next()?;
+        let period = fields.next()?.parse::<u64>().ok()?;
+        if quota == "max" {
+            return None;
+        }
+        let quota = quota.parse::<u64>().ok()?;
+        if period == 0 {
+            return None;
+        }
+        return Some((quota / period).max(1) as usize);
+    }
+
+    let path = cgroup_path(Some("cpu"))?;
+    let quota = fs::read_to_string(path.join("cpu.cfs_quota_us"))
+        .ok()?
+        .trim()
+        .parse::<i64>()
+        .ok()?;
+    let period = fs::read_to_string(path.join("cpu.cfs_period_us"))
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    if quota <= 0 || period == 0 {
+        return None;
+    }
+    Some((quota as u64 / period).max(1) as usize)
+}
+
+fn configured_positive_usize(
+    environment: &BTreeMap<String, String>,
+    key: &str,
+) -> laravel::Result<Option<usize>> {
+    let Some(value) = configured_resource_value(environment, key) else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|_| laravel::Error::msg(format!("{key} must be `auto` or a positive integer.")))?;
+    if parsed == 0 {
+        return Err(laravel::Error::msg(format!(
+            "{key} must be `auto` or a positive integer."
+        )));
+    }
+    Ok(Some(parsed))
+}
+
+fn configured_positive_u64(
+    environment: &BTreeMap<String, String>,
+    key: &str,
+) -> laravel::Result<Option<u64>> {
+    let Some(value) = configured_resource_value(environment, key) else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let parsed = value
+        .parse::<u64>()
+        .map_err(|_| laravel::Error::msg(format!("{key} must be a positive integer.")))?;
+    if parsed == 0 {
+        return Err(laravel::Error::msg(format!(
+            "{key} must be a positive integer."
+        )));
+    }
+    Ok(Some(parsed))
+}
+
+fn configured_resource_value<'a>(
+    environment: &'a BTreeMap<String, String>,
+    key: &str,
+) -> Option<&'a str> {
+    environment
+        .get(key)
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            PACKAGE_CONFIG_TEMPLATE.lines().find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name.trim() == key).then(|| value.trim().trim_matches(['"', '\'']))
+            })
+        })
+}
+
+fn missing_package_default(key: &str) -> laravel::Error {
+    laravel::Error::msg(format!(
+        "Required Knowledge resource setting {key} is missing from the package defaults."
+    ))
 }
 
 fn index_is_current(path: &Path, fingerprint: &str) -> laravel::Result<bool> {
@@ -718,4 +1046,90 @@ fn temporary_database_path(path: &Path) -> laravel::Result<PathBuf> {
         .map_err(|error| laravel::Error::msg(error.to_string()))?
         .as_nanos();
     Ok(parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), nonce)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EmbeddingResources, GIB, INDEX_MEMORY_DEFERRED_PREFIX, configured_positive_u64,
+        configured_positive_usize,
+    };
+    use std::collections::BTreeMap;
+
+    fn profile(
+        available: Option<u64>,
+        cpus: usize,
+        requested_threads: Option<usize>,
+        requested_batch: Option<usize>,
+    ) -> EmbeddingResources {
+        let defaults = BTreeMap::new();
+        EmbeddingResources::select(
+            available,
+            cpus,
+            configured_positive_u64(&defaults, "AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB")
+                .unwrap()
+                .unwrap()
+                * GIB,
+            configured_positive_u64(&defaults, "AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB")
+                .unwrap()
+                .unwrap()
+                * GIB,
+            configured_positive_u64(&defaults, "AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB")
+                .unwrap()
+                .unwrap()
+                * 1024
+                * 1024,
+            configured_positive_usize(&defaults, "AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE")
+                .unwrap()
+                .unwrap(),
+            configured_positive_usize(&defaults, "AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE")
+                .unwrap()
+                .unwrap(),
+            requested_threads,
+            requested_batch,
+        )
+    }
+
+    #[test]
+    fn knowledge_index_is_deferred_below_memory_threshold() {
+        let resources = profile(Some(GIB), 8, None, None);
+        let error = resources
+            .ensure_index_memory()
+            .expect_err("low available memory should defer indexing");
+        let message = error.to_string();
+
+        assert!(message.starts_with(INDEX_MEMORY_DEFERRED_PREFIX));
+        assert!(message.contains("bbWorkflow knowledge:sync"));
+    }
+
+    #[test]
+    fn resource_profile_scales_with_memory_and_cpu() {
+        let compact = profile(Some(2 * GIB), 12, None, None);
+        assert_eq!(compact.threads, 1);
+        assert_eq!(compact.batch_size, 8);
+
+        let capable = profile(Some(16 * GIB), 12, None, None);
+        assert_eq!(capable.threads, 4);
+        assert_eq!(capable.batch_size, 64);
+        assert!(capable.ensure_index_memory().is_ok());
+    }
+
+    #[test]
+    fn unknown_memory_does_not_block_indexing() {
+        let resources = profile(None, 16, None, None);
+        assert_eq!(resources.threads, 1);
+        assert_eq!(resources.batch_size, 8);
+        assert!(resources.ensure_index_memory().is_ok());
+    }
+
+    #[test]
+    fn configured_resource_values_can_only_lower_detected_limits() {
+        let resources = profile(Some(16 * GIB), 12, Some(2), Some(16));
+        assert_eq!(resources.threads, 2);
+        assert_eq!(resources.batch_size, 16);
+
+        let oversized = profile(Some(16 * GIB), 12, Some(24), Some(256));
+        assert_eq!(oversized.threads, 4);
+        assert_eq!(oversized.batch_size, 64);
+    }
 }

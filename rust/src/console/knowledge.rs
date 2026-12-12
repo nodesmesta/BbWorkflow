@@ -39,7 +39,9 @@ pub async fn knowledge_mcp(_console: &mut Console) -> laravel::Result<()> {
         "cache/index.sqlite3",
     )?;
     let model_cache = configured_path(&["FASTEMBED_CACHE_DIR"], "cache/fastembed")?;
-    let index = crate::knowledge::KnowledgeIndex::open(corpus, index_db, model_cache)?;
+    let environment = std::env::vars().collect::<std::collections::BTreeMap<_, _>>();
+    let index =
+        crate::knowledge::KnowledgeIndex::open(corpus, index_db, model_cache, &environment)?;
     let server = KnowledgeMcp { index }
         .serve(rmcp::transport::stdio())
         .await

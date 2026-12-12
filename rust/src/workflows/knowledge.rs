@@ -5,12 +5,6 @@ use std::path::{Path, PathBuf};
 
 use laravel::process::Process;
 
-const EXPECTED_ORIGINS: &[&str] = &[
-    "https://github.com/kadenzipfel/protocol-vulnerabilities-index.git",
-    "https://github.com/kadenzipfel/protocol-vulnerabilities-index",
-    "git@github.com:kadenzipfel/protocol-vulnerabilities-index.git",
-];
-
 pub async fn sync_knowledge(
     environment: &BTreeMap<String, String>,
     run_dir: Option<&Path>,
@@ -26,6 +20,8 @@ pub async fn sync_knowledge(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| audit_home.join("cache/index.sqlite3"));
+    let source_url = required_setting(environment, "AUDITOR_KNOWLEDGE_SOURCE_URL")?;
+    let configured_branch = required_setting(environment, "AUDITOR_KNOWLEDGE_BRANCH")?;
     if !corpus.join(".git").is_dir() {
         return Err(laravel::Error::msg(
             "Knowledge corpus checkout is missing; configure AUDITOR_KNOWLEDGE_CORPUS.",
@@ -33,10 +29,10 @@ pub async fn sync_knowledge(
     }
 
     let origin = git_output(&corpus, &["remote", "get-url", "origin"], environment).await?;
-    if !EXPECTED_ORIGINS.contains(&origin.trim()) {
+    if !same_git_origin(origin.trim(), source_url) {
         return Err(laravel::Error::msg(format!(
-            "Unexpected Knowledge corpus origin: {}",
-            origin.trim()
+            "Unexpected Knowledge corpus origin: {} (configured source: {source_url})",
+            origin.trim(),
         )));
     }
     let changes = git_output(
@@ -50,20 +46,28 @@ pub async fn sync_knowledge(
             "Knowledge corpus has local changes; refusing to update over them.",
         ));
     }
-    let branch = git_output(&corpus, &["branch", "--show-current"], environment).await?;
-    if branch.trim() != "main" {
+    let current_branch = git_output(&corpus, &["branch", "--show-current"], environment).await?;
+    if current_branch.trim() != configured_branch {
         return Err(laravel::Error::msg(
-            "Knowledge corpus must be on branch main.",
+            "Knowledge corpus is not on the configured branch; rerun setup or select the configured branch.",
         ));
     }
 
     run_git(&corpus, &["fetch", "--prune", "origin"], environment).await?;
-    run_git(&corpus, &["merge", "--ff-only", "origin/main"], environment).await?;
+    let upstream_branch = format!("origin/{configured_branch}");
+    run_git(
+        &corpus,
+        &["merge", "--ff-only", upstream_branch.as_str()],
+        environment,
+    )
+    .await?;
     let head = git_output(&corpus, &["rev-parse", "HEAD"], environment).await?;
-    let upstream_head = git_output(&corpus, &["rev-parse", "origin/main"], environment).await?;
+    let upstream_ref = format!("origin/{configured_branch}");
+    let upstream_head =
+        git_output(&corpus, &["rev-parse", upstream_ref.as_str()], environment).await?;
     if head.trim() != upstream_head.trim() {
         return Err(laravel::Error::msg(
-            "Knowledge corpus HEAD does not match origin/main.",
+            "Knowledge corpus HEAD does not match the configured upstream branch.",
         ));
     }
     let head_date = git_output(
@@ -112,15 +116,17 @@ pub async fn sync_knowledge(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| audit_home.join("cache/fastembed"));
-    let index_output = crate::knowledge::build_index(&corpus, &index_db, &model_cache)?;
+    let index_output =
+        crate::knowledge::build_index(&corpus, &index_db, &model_cache, environment)?;
 
     if let Some(run_dir) = run_dir {
         fs::create_dir_all(run_dir).map_err(laravel::Error::from)?;
         let one_line_index_output = index_output.replace('\n', "; ");
         let status = format!(
-            "# Knowledge source status\n\n- Checked at: {}\n- Upstream: {} (origin/main)\n- Local HEAD: {}\n- Upstream HEAD: {}\n- HEAD commit date: {}\n- Latest corpus-content commit: {} ({})\n- Source sync: verified\n- RAG index: verified against the synced corpus fingerprint\n- Indexer: built in the Rust application\n- Index status: {}\n\nThe corpus is historical reference material. An old content date alone does not mean the synchronized index is stale. Current program rules and target-code evidence remain authoritative.\n",
+            "# Knowledge source status\n\n- Checked at: {}\n- Upstream: {} (origin/{})\n- Local HEAD: {}\n- Upstream HEAD: {}\n- HEAD commit date: {}\n- Latest corpus-content commit: {} ({})\n- Source sync: verified\n- RAG index: verified against the synced corpus fingerprint\n- Indexer: built in the Rust application\n- Index status: {}\n\nThe corpus is historical reference material. An old content date alone does not mean the synchronized index is stale. Current program rules and target-code evidence remain authoritative.\n",
             checked_at.trim(),
             origin.trim(),
+            configured_branch,
             head.trim(),
             upstream_head.trim(),
             head_date.trim(),
@@ -143,6 +149,29 @@ pub async fn sync_knowledge(
         content_date.trim(),
         index_output,
     ))
+}
+
+fn required_setting<'a>(
+    environment: &'a BTreeMap<String, String>,
+    key: &str,
+) -> laravel::Result<&'a str> {
+    environment
+        .get(key)
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "Missing {key} in runtime configuration; rerun setup:runtime."
+            ))
+        })
+}
+
+fn same_git_origin(actual: &str, configured: &str) -> bool {
+    strip_git_suffix(actual.trim()) == strip_git_suffix(configured.trim())
+}
+
+fn strip_git_suffix(value: &str) -> &str {
+    value.strip_suffix(".git").unwrap_or(value)
 }
 
 fn atomic_write(path: &Path, contents: &[u8]) -> laravel::Result<()> {

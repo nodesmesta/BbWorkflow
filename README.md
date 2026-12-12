@@ -37,10 +37,12 @@ The Laravel Rust application is under [`rust/`](rust/README.md). It has a SQLite
 The npm package includes a prebuilt Rust executable with the ONNX Runtime linked in for Linux x64. It requires an AVX2-capable CPU and Ubuntu 24.04 or a compatible system with glibc 2.38 and libstdc++ 3.4.31 or newer:
 
 ```bash
-npm install -g bbworkflow
+npm cache verify && npm install -g bbworkflow
 ```
 
-The global npm install uses the bundled executable, then bootstraps the default workspace at `~/.audit`: it installs the payload, provisions the runtime, migrates the database, and registers Codex agents, skills, and MCP servers. Linux x64 installation does not need Cargo/Rust. Bootstrap still requires Python 3.11, `uv`, Git, Codex, and systemd user services. Other platforms need a compatible Cargo/Rust toolchain and build dependencies. Set `AUDIT_HOME` before installation to use another workspace. Once installation finishes, control the recurring workflow with:
+Verify the local npm cache before installation. `npm cache verify` checks its contents and removes invalid or orphaned entries; a full `npm cache clean` is not needed. npm fetches package metadata before it can run package scripts, so this check must happen before the install command.
+
+The global npm install uses the bundled executable, then bootstraps the default workspace at `~/.audit`: it installs the payload, provisions the runtime, migrates the database, and registers Codex agents, skills, and MCP servers. Knowledge indexing chooses its ONNX thread count and embedding batch size from available CPU and memory, including Linux cgroup limits. When available memory is below the configured minimum, indexing is deferred and the rest of setup completes; run `bbWorkflow knowledge:sync` after resources are available. Set `AUDITOR_KNOWLEDGE_THREADS` and `AUDITOR_KNOWLEDGE_BATCH_SIZE` to `auto` for hardware-based values or to smaller numbers to cap them. `AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB`, `AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB`, `AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB`, and the minimum/maximum batch-size settings tune the profile in `.auditor/config.env`. Source URLs, the Immunefi MCP commit pin, and Knowledge branch are also kept in this config so an operator can update them deliberately. The commit remains a full immutable SHA by default. Linux x64 installation does not need Cargo/Rust. Bootstrap still requires Python 3.11, `uv`, Git, Codex, and systemd user services. Other platforms need a compatible Cargo/Rust toolchain and build dependencies. Set `AUDIT_HOME` before installation to use another workspace. Once installation finishes, control the recurring workflow with:
 
 When packing a release, `npm pack` builds and bundles the Linux x64 executable using Docker and an Ubuntu 24.04 build environment.
 

@@ -158,7 +158,7 @@ pub async fn register_codex(
             format!("{immunefi_dir}/immunefi.py"),
         ],
     )?;
-    let knowledge_env = BTreeMap::from([
+    let mut knowledge_env = BTreeMap::from([
         (
             "KNOWLEDGE_CORPUS_PATH".to_owned(),
             knowledge_corpus.to_owned(),
@@ -174,6 +174,15 @@ pub async fn register_codex(
             env.get("AUDITOR_DATA_ROOT").cloned().unwrap_or_default(),
         ),
     ]);
+    let resource_settings = [
+        "AUDITOR_KNOWLEDGE_THREADS",
+        "AUDITOR_KNOWLEDGE_BATCH_SIZE",
+        "AUDITOR_KNOWLEDGE_MIN_MEMORY_GIB",
+        "AUDITOR_KNOWLEDGE_MEMORY_PER_THREAD_GIB",
+        "AUDITOR_KNOWLEDGE_MEMORY_PER_BATCH_MIB",
+        "AUDITOR_KNOWLEDGE_MIN_BATCH_SIZE",
+        "AUDITOR_KNOWLEDGE_MAX_BATCH_SIZE",
+    ];
     let mut knowledge_add_args = vec![
         "--env".to_owned(),
         format!("KNOWLEDGE_CORPUS_PATH={knowledge_corpus}"),
@@ -190,8 +199,14 @@ pub async fn register_codex(
                 .map(String::as_str)
                 .unwrap_or("")
         ),
-        "--".to_owned(),
     ];
+    for key in resource_settings {
+        let value = env.get(key).cloned().unwrap_or_default();
+        knowledge_env.insert(key.to_owned(), value.clone());
+        knowledge_add_args.push("--env".to_owned());
+        knowledge_add_args.push(format!("{key}={value}"));
+    }
+    knowledge_add_args.push("--".to_owned());
     knowledge_add_args.push(knowledge_program.to_string_lossy().into_owned());
     knowledge_add_args.extend(knowledge_args.iter().cloned());
     reconcile_mcp(
