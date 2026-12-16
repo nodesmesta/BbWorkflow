@@ -574,7 +574,7 @@ fn ensure_virtual_environment(
     python: &Path,
     env: &BTreeMap<String, String>,
 ) -> laravel::Result<()> {
-    match fs::symlink_metadata(venv) {
+    let rebuild = match fs::symlink_metadata(venv) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(laravel::Error::msg(format!(
                 "Python environment path is not a regular directory; preserving it: {}",
@@ -583,28 +583,33 @@ fn ensure_virtual_environment(
         }
         Ok(_) => {
             let existing_python = venv.join("bin/python");
-            if !is_executable(&existing_python) {
-                return Err(laravel::Error::msg(format!(
-                    "Existing Python environment is incomplete; preserving it: {}",
-                    venv.display()
-                )));
+            if is_executable(&existing_python)
+                && Command::new(&existing_python)
+                    .arg("--version")
+                    .envs(env)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            {
+                return Ok(());
             }
-            return Ok(());
+            true
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(laravel::Error::from(error)),
-    }
+    };
 
-    run_inherited(
-        uv,
-        &[
-            "venv".into(),
-            venv.as_os_str().into(),
-            "--python".into(),
-            python.as_os_str().into(),
-        ],
-        env,
-    )
+    let mut args = vec![
+        "venv".into(),
+        venv.as_os_str().into(),
+        "--python".into(),
+        python.as_os_str().into(),
+    ];
+    if rebuild {
+        args.push("--clear".into());
+    }
+    run_inherited(uv, &args, env)
 }
 
 fn run_inherited(
