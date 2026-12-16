@@ -87,16 +87,16 @@ pub async fn enable_timer(
     fs::create_dir_all(&unit_dir).map_err(laravel::Error::from)?;
     let service = unit_dir.join("immunefy-audit.service");
     let timer = unit_dir.join("immunefy-audit.timer");
-    for path in [&service, &timer] {
-        if path.exists() {
-            return Err(laravel::Error::msg(format!(
-                "Refusing to replace existing user unit: {}",
-                path.display()
-            )));
-        }
-    }
-
     let service_text = format!(
+        "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nEnvironment=\"AUDIT_HOME={}\"\nEnvironment=\"PATH={}\"\nEnvironmentFile={}\nExecStart=\"{}\" \"{}\" run --workspace \"{}\"\nTimeoutStartSec=4h\n",
+        systemd_escape(&audit_home.to_string_lossy()),
+        systemd_escape(&service_path),
+        systemd_path_escape(&config.to_string_lossy()),
+        systemd_escape(&node.to_string_lossy()),
+        systemd_escape(&cli.to_string_lossy()),
+        systemd_escape(&audit_home.to_string_lossy()),
+    );
+    let legacy_service_text = format!(
         "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nWorkingDirectory=\"{}\"\nEnvironment=\"AUDIT_HOME={}\"\nEnvironment=\"PATH={}\"\nEnvironmentFile=\"{}\"\nExecStart=\"{}\" \"{}\" run --workspace \"{}\"\nTimeoutStartSec=4h\n",
         systemd_escape(&audit_home.to_string_lossy()),
         systemd_escape(&audit_home.to_string_lossy()),
@@ -107,31 +107,49 @@ pub async fn enable_timer(
         systemd_escape(&audit_home.to_string_lossy()),
     );
     let timer_text = "[Unit]\nDescription=Run the next Immunefy audit after the previous run finishes\n\n[Timer]\nOnBootSec=5min\nOnUnitInactiveSec=5min\nUnit=immunefy-audit.service\n\n[Install]\nWantedBy=timers.target\n";
-    for (path, expected) in [
-        (&service, service_text.as_bytes()),
-        (&timer, timer_text.as_bytes()),
-    ] {
-        if path.exists() {
-            let actual = fs::read(path).map_err(laravel::Error::from)?;
-            if actual != expected {
-                return Err(laravel::Error::msg(format!(
-                    "Existing user unit differs from this workspace configuration: {}",
-                    path.display()
-                )));
-            }
-        }
+    let existing_service = read_optional(&service)?;
+    let existing_timer = read_optional(&timer)?;
+    let service_is_legacy = existing_service.as_deref() == Some(legacy_service_text.as_bytes());
+    if existing_service
+        .as_deref()
+        .is_some_and(|actual| actual != service_text.as_bytes() && !service_is_legacy)
+    {
+        return Err(laravel::Error::msg(format!(
+            "Existing user unit differs from this workspace configuration: {}",
+            service.display()
+        )));
     }
-    let created_service = !service.exists();
-    if created_service {
+    if existing_timer
+        .as_deref()
+        .is_some_and(|actual| actual != timer_text.as_bytes())
+    {
+        return Err(laravel::Error::msg(format!(
+            "Existing user unit differs from this workspace configuration: {}",
+            timer.display()
+        )));
+    }
+
+    if service_is_legacy {
+        if systemctl_user(&systemctl, &["is-active", "--quiet", "immunefy-audit.service"], &env) {
+            return Err(laravel::Error::msg(
+                "The current audit service is still running; retry `bbWorkflow start` after it finishes so its unit can be upgraded safely.",
+            ));
+        }
+        if systemctl_user(&systemctl, &["is-active", "--quiet", "immunefy-audit.timer"], &env)
+            || systemctl_user(&systemctl, &["is-enabled", "--quiet", "immunefy-audit.timer"], &env)
+        {
+            run_systemctl(
+                &systemctl,
+                &["disable", "--now", "immunefy-audit.timer"],
+                &env,
+            )?;
+        }
+        replace_existing_unit(&service, service_text.as_bytes())?;
+    } else if existing_service.is_none() {
         create_new_unit(&service, service_text.as_bytes())?;
     }
-    if !timer.exists()
-        && let Err(error) = create_new_unit(&timer, timer_text.as_bytes())
-    {
-        if created_service {
-            let _ = fs::remove_file(&service);
-        }
-        return Err(error);
+    if existing_timer.is_none() {
+        create_new_unit(&timer, timer_text.as_bytes())?;
     }
 
     run_systemctl(&systemctl, &["daemon-reload"], &env)?;
@@ -273,6 +291,13 @@ fn systemd_escape(value: &str) -> String {
         .replace('%', "%%")
 }
 
+fn systemd_path_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace(' ', "\\ ")
+        .replace('%', "%%")
+}
+
 fn create_new_unit(destination: &Path, contents: &[u8]) -> laravel::Result<()> {
     let parent = destination
         .parent()
@@ -304,4 +329,39 @@ fn create_new_unit(destination: &Path, contents: &[u8]) -> laravel::Result<()> {
     })();
     let _ = fs::remove_file(&temporary);
     result
+}
+
+fn replace_existing_unit(destination: &Path, contents: &[u8]) -> laravel::Result<()> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| laravel::Error::msg("Systemd unit path has no parent"))?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| laravel::Error::msg(error.to_string()))?
+        .as_nanos();
+    let name = destination
+        .file_name()
+        .ok_or_else(|| laravel::Error::msg("Systemd unit path has no file name"))?
+        .to_string_lossy();
+    let temporary = parent.join(format!(".{name}.{}.{}", std::process::id(), nonce));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(laravel::Error::from)?;
+        file.write_all(contents).map_err(laravel::Error::from)?;
+        file.sync_all().map_err(laravel::Error::from)?;
+        fs::rename(&temporary, destination).map_err(laravel::Error::from)
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
+fn read_optional(path: &Path) -> laravel::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(laravel::Error::from(error)),
+    }
 }
