@@ -28,6 +28,10 @@ Reusable Immunefi audit automation installed into a per-user workspace. By defau
 
 The workflow is protocol-centric: one protocol is prepared at a time, and every verified repository in its scope is cloned into that protocol's `repos/` folder. Audit work then runs one queue unit at a time. A unit is one verified contract path for an Immunefi asset at a pinned commit. If an asset maps to several contract files, it produces several units so each Pashov pass covers one contract.
 
+## License
+
+This project is released under the MIT License; see [`LICENSE`](LICENSE). Bundled components retain their own copyright and license notices, including the Laravel Rust skeleton in [`rust/LICENSE.md`](rust/LICENSE.md) and Pashov materials in [`package/.auditor/pashov/LICENSE`](package/.auditor/pashov/LICENSE).
+
 ## Laravel Rust refactor
 
 The Laravel Rust application is under [`rust/`](rust/README.md). It has a SQLite-backed domain schema, idempotent import commands, durable protocol discovery and scope/repository preparation workflows, a one-unit audit workflow, a dashboard for recent unit status, and a local Rust Knowledge indexer/MCP server. The CLI stores its database at `state/immunefy.sqlite` in the selected workspace. `run` migrates pending schema changes, recovers durable workflow jobs, advances one phase, and drains the Rust workflow queues; the systemd timer calls the same command. Payload installation, updates, runtime provisioning, Codex registration, and timer setup now run through Rust commands. Runtime setup retains Python for the pinned upstream Immunefi MCP and the existing audit-tool ecosystem. Bootstrap applies migrations and detects legacy protocol data; run `immunefy-workflow import-legacy` once before auditing that data.

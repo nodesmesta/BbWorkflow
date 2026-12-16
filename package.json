@@ -19,7 +19,7 @@
   "bugs": {
     "url": "https://github.com/nodesmesta/BbWorkflow/issues"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "bin": {
     "bbWorkflow": "bin/cli.js",
     "bbworkflow": "bin/cli.js",
