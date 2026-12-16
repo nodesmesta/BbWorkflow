@@ -301,16 +301,7 @@ pub async fn setup_runtime(
     let mcp_venv = data_root.join("venvs/immunefi-mcp");
     let audit_venv = data_root.join("venvs/audit-tools");
     for venv in [&mcp_venv, &audit_venv] {
-        run_inherited(
-            &uv,
-            &[
-                "venv".into(),
-                venv.as_os_str().into(),
-                "--python".into(),
-                python.as_os_str().into(),
-            ],
-            &env,
-        )?;
+        ensure_virtual_environment(&uv, venv, &python, &env)?;
     }
     for (venv, lockfile) in [
         (
@@ -575,6 +566,45 @@ fn is_executable(path: &Path) -> bool {
     {
         true
     }
+}
+
+fn ensure_virtual_environment(
+    uv: &Path,
+    venv: &Path,
+    python: &Path,
+    env: &BTreeMap<String, String>,
+) -> laravel::Result<()> {
+    match fs::symlink_metadata(venv) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(laravel::Error::msg(format!(
+                "Python environment path is not a regular directory; preserving it: {}",
+                venv.display()
+            )));
+        }
+        Ok(_) => {
+            let existing_python = venv.join("bin/python");
+            if !is_executable(&existing_python) {
+                return Err(laravel::Error::msg(format!(
+                    "Existing Python environment is incomplete; preserving it: {}",
+                    venv.display()
+                )));
+            }
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(laravel::Error::from(error)),
+    }
+
+    run_inherited(
+        uv,
+        &[
+            "venv".into(),
+            venv.as_os_str().into(),
+            "--python".into(),
+            python.as_os_str().into(),
+        ],
+        env,
+    )
 }
 
 fn run_inherited(
