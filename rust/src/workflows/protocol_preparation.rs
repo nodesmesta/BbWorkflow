@@ -517,6 +517,8 @@ async fn generate_scope_files(
         "exec",
         "-c",
         "approval_policy=\"never\"",
+        "-c",
+        "sandbox_workspace_write.network_access=true",
         "--sandbox",
         "workspace-write",
         "--skip-git-repo-check",
@@ -545,6 +547,7 @@ async fn generate_scope_files(
         result.error_output().as_bytes(),
     )?;
     result.ensure_successful()?;
+    crate::workflows::ensure_no_approval_blocked_tools(&codex_events)?;
     let official_source = official_scope_source_from_brightdata_events(&codex_events, protocol)?;
     write_official_source_snapshot(prep_dir, &official_source)?;
     for name in staged_names {
@@ -1996,19 +1999,24 @@ async fn claim_protocol_scope_preparation(
             .preparation_workflow_id
             .as_deref()
             .is_some_and(|active_id| active_id != workflow_id)
-            || !matches!(
-                protocol.status.as_str(),
-                "discovered"
-                    | "imported"
-                    | "scope_prepared"
-                    | "repositories_ready"
-                    | "preparation_blocked"
-                    | "preparing_scope"
-            )
         {
             return Err(laravel::Error::msg(format!(
                 "Protocol {} already has another preparation workflow in progress",
                 protocol.project_id
+            )));
+        }
+        if !matches!(
+            protocol.status.as_str(),
+            "discovered"
+                | "imported"
+                | "scope_prepared"
+                | "repositories_ready"
+                | "preparation_blocked"
+                | "preparing_scope"
+        ) {
+            return Err(laravel::Error::msg(format!(
+                "Protocol {} cannot start scope preparation in status {}",
+                protocol.project_id, protocol.status
             )));
         }
         update!(protocol {

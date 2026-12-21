@@ -11,8 +11,15 @@ use Bright Data MCP before native web search or fetch tools.
 ## Route the request
 
 - To find information on the web, call `search_engine` or `search_engine_batch`.
-- To read a known URL, call `scrape_as_markdown`; for several URLs, call
-  `scrape_batch` when suitable.
+- To read a known URL, call `web_fetch`; for several URLs, call `scrape_batch` when suitable.
+- For `immunefi.com` program pages (JavaScript single-page app): call
+  `scraping_browser_navigate` on the exact program URL, then read
+  `scraping_browser_get_text`; use `scraping_browser_network_requests` when you
+  need the JSON endpoint behind the page. `web_fetch` and `scrape_batch`
+  frequently time out there, and an `search_engine` hit for an Immunefi query is
+  often an unrelated page. Neither is evidence that a program cannot be
+  verified: go directly to the official program URL derived from the official
+  project id and verify it in the browser.
 - For structured information from a supported site, call `search_scrapers`,
   then `get_scraper_details`, then `run_scraper`. Check progress and results
   when the run is asynchronous.

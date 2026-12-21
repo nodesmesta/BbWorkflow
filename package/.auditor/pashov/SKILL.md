@@ -58,6 +58,8 @@ The pass count the scan runs is `{passes}` — settled in Turn 1b, 1 or more. Th
 
 ## Orchestration
 
+> **Runtime note (non-Claude runners, e.g. Codex).** Where this skill names the `Agent` tool, use the runtime's subagent tool instead (`spawn_agent` plus `wait` in Codex). Where it names `AskUserQuestion`, use the runtime's question tool if one exists; a `--loop N` flag already settles the pass count and skips the picker. A missing `Agent` tool never cancels a pass: spawn the 12 role prompts with `spawn_agent`, or if the runtime has no subagents at all run the 12 role prompts sequentially yourself and record that no subagents ran. Codex collaboration enforces a small concurrent-agent limit and rejects extra spawns with `agent thread limit reached`; spawn the 12 roles in sequential batches (3 at a time), wait for each batch to finish before spawning the next, and cover all 12 roles before assembling the report. A pass with fewer than 12 roles is incomplete and must be redone. Every scan must still write `.solidity-auditor/runs/{stamp}/full-report.md`; a run that ends without it is incomplete and will be rejected by the controller.
+
 **Turn 1 — Discover.** Print the banner, then make these parallel tool calls in one message:
 
 a. Bash `find` for in-scope `.sol` files per mode selection

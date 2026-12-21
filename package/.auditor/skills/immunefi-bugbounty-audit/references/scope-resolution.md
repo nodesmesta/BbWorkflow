@@ -18,6 +18,24 @@ When an asset lists a chain/address instead of a repository path, do not mark it
 
 An address-only asset is `verified` only when the exact chain/address is confirmed and the source is tied to an exact repository revision or an immutable verified-source snapshot. If the address is confirmed but the implementation or exact source revision is ambiguous, mark it `partial`. If the address, chain, or source identity conflicts or cannot be confirmed, mark it `unresolved`. Never infer a repository from a contract-name match.
 
+## Resolve exact revisions
+
+The controller rejects branch names and accepts only a full 40-character commit hash (`git rev-parse HEAD` form), so a first-party `.../blob/<branch>/<path>` URL from the official scope is not yet a verified mapping.
+
+- Resolve the commit that contains the official path. The preparation sandbox has network access: use `git ls-remote <repo-url>` to get the branch head, then a shallow sparse clone (`git clone --filter=blob:none --no-checkout`, then `git ls-tree -r <commit> -- <path>`) in a temporary directory inside the staging area to confirm the file exists at that commit.
+- Pin that exact commit, record the resolving command and its output in the asset evidence, and set `verified` when repository, path and commit all match.
+- If GitHub cannot be reached or the path is absent at every reachable commit, keep the asset `partial`, record the blocker, and continue with the rest of the inventory.
+
+## Execution order for one preparation run
+
+Do these in order, once, and then write the files. Preparation is a staging job, not a research project: the goal is a complete manifest with honest mapping status, not a perfect set of verified mappings.
+
+1. Navigate the official scope page, read its network requests, and `web_fetch` the first-party assets endpoint exactly once. That single successful response is the inventory. If a later re-fetch times out or differs, ignore the later attempt — it never invalidates the first response and it is never a reason to stop or to re-derive the inventory.
+2. Record every asset from that response verbatim (`id`, `type`, `url`, `description`) plus the program's impacts, exclusions and rules from the Scope and Information pages.
+3. Resolve revisions mechanically for every asset whose official URL is a `github.com/<org>/<repo>/blob/<branch>/<path>` link. Group by repository: get the branch head with `git ls-remote <repo-url> refs/heads/<branch>`, then a single filtered clone in a temporary directory inside the staging area (`git clone --filter=blob:none --no-checkout <repo-url> tmp/<slug>`) to give yourself an object database, and confirm every asset path with `git -C tmp/<slug> ls-tree -r <commit> -- <path>`. Record repository URL, that 40-character commit, the path, and `verified`. Do not wait for a GitHub MCP search to answer this, and do not mark such an asset `partial` merely because the URL's branch is mutable — resolve the branch head and pin it.
+4. Only assets without a resolvable repository path (address-only, unlinked, missing at every reachable commit) go to `partial`/`unresolved` with their blocker.
+5. Write all six staged files, including a `repos.tsv` with one row per distinct repository and an `audit-queue.tsv` with one row per verified contract target. Header-only files are only correct when step 3 genuinely resolved nothing.
+
 ## Build the protocol manifest
 
 Write `protocols/<project-id>/scope/manifest.json` before any clone. At minimum it contains:
@@ -88,6 +106,7 @@ The Rust controller validates each imported row: repository exists under `repos/
 - State the selected slice explicitly as a list of verified assets/contracts and exact revisions. Scope all audit-agent inputs to that list; include the relevant impact rules and exclusions with every assignment.
 - Do not assume that cloning a repository means all its contracts are in scope. Dependencies may be traced only when needed to analyze an in-scope asset's path.
 - If the official page is unavailable, asset counts do not reconcile, sources conflict, or a selected asset lacks a verifiable source mapping, stop at scope resolution. Report the gap and ask the user to choose among only the clearly mapped assets or provide authoritative mapping evidence.
+- Stopping with no staged files is reserved for one case only: the first-party assets response was never obtained (the controller rejects that case itself). In every other case write all six staged files. A large inventory is normal — dozens of assets in one response is expected and is not a reason to abandon the step; assets whose mapping is not verifiable are recorded as `partial` or `unresolved` with their blockers. Because the controller imports only `verified` queue rows, a manifest that carries unresolved assets is a valid, useful outcome, while an empty staging directory blocks the protocol and wastes the run.
 - Never include out-of-scope assets merely because they share a repository. Re-resolve scope before each new preparation and do not reuse a stale manifest as current evidence.
 
 ## Completion test

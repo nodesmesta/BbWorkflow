@@ -123,15 +123,14 @@ async fn discover_candidate(
     .timeout(std::time::Duration::from_secs(20 * 60))
     .run()
     .await?;
-    atomic_write(
-        &run_dir.join("codex-events.jsonl"),
-        result.output().as_bytes(),
-    )?;
+    let events = result.output().into_owned();
+    atomic_write(&run_dir.join("codex-events.jsonl"), events.as_bytes())?;
     atomic_write(
         &run_dir.join("codex-stderr.log"),
         result.error_output().as_bytes(),
     )?;
     result.ensure_successful()?;
+    crate::workflows::ensure_no_approval_blocked_tools(&events)?;
 
     reject_symlink_or_non_file(&output_path)?;
     let response = fs::read_to_string(&output_path).map_err(laravel::Error::from)?;

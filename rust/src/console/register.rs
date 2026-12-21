@@ -19,6 +19,8 @@ const SKILLS: &[&str] = &[
     "bug-bounty-judgement",
     "brightdata-web-priority",
 ];
+const MCP_APPROVAL_MODE_KEY: &str = "default_tools_approval_mode";
+const MCP_APPROVAL_MODE: &str = "approve";
 
 #[command("register:codex")]
 pub async fn register_codex(
@@ -158,6 +160,12 @@ pub async fn register_codex(
             format!("{immunefi_dir}/immunefi.py"),
         ],
     )?;
+    ensure_mcp_tool_approval_mode(
+        &codex_home,
+        &mut config_backed_up,
+        "immunefi",
+        MCP_APPROVAL_MODE,
+    )?;
     let mut knowledge_env = BTreeMap::from([
         (
             "KNOWLEDGE_CORPUS_PATH".to_owned(),
@@ -218,6 +226,12 @@ pub async fn register_codex(
         &knowledge_args,
         &knowledge_env,
         &knowledge_add_args,
+    )?;
+    ensure_mcp_tool_approval_mode(
+        &codex_home,
+        &mut config_backed_up,
+        "knowledge-rag",
+        MCP_APPROVAL_MODE,
     )?;
 
     console.success(format!(
@@ -594,6 +608,111 @@ fn reconcile_mcp(
     Ok(())
 }
 
+fn ensure_mcp_tool_approval_mode(
+    codex_home: &Path,
+    config_backed_up: &mut bool,
+    name: &str,
+    mode: &str,
+) -> laravel::Result<()> {
+    let config = codex_home.join("config.toml");
+    let metadata = match fs::symlink_metadata(&config) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(laravel::Error::msg(format!(
+                "Codex config is missing after registering MCP server {name}: {}",
+                config.display()
+            )));
+        }
+        Err(error) => return Err(laravel::Error::from(error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(laravel::Error::msg(format!(
+            "Codex config is not a regular file: {}",
+            config.display()
+        )));
+    }
+    let original = fs::read_to_string(&config).map_err(laravel::Error::from)?;
+    let Some(contents) = apply_mcp_tool_approval_mode(&original, name, mode)? else {
+        return Ok(());
+    };
+    if !*config_backed_up {
+        backup_codex_config(codex_home)?;
+        *config_backed_up = true;
+    }
+    let temporary = temporary_path(&config)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(laravel::Error::from)?;
+    use std::io::Write;
+    if let Err(error) = file
+        .write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(laravel::Error::from(error));
+    }
+    drop(file);
+    set_private_file(&temporary)?;
+    fs::rename(&temporary, &config).map_err(laravel::Error::from)?;
+    println!("Set {MCP_APPROVAL_MODE_KEY} = \"{mode}\" for MCP server {name}.");
+    Ok(())
+}
+
+fn apply_mcp_tool_approval_mode(
+    original: &str,
+    name: &str,
+    mode: &str,
+) -> laravel::Result<Option<String>> {
+    let header = format!("[mcp_servers.{name}]");
+    let desired_line = format!("{MCP_APPROVAL_MODE_KEY} = \"{mode}\"");
+    let mut lines: Vec<String> = original.lines().map(str::to_owned).collect();
+    let Some(start) = lines.iter().position(|line| line.trim() == header) else {
+        return Err(laravel::Error::msg(format!(
+            "MCP server {name} is missing from Codex config"
+        )));
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| line.trim_start().starts_with('['))
+        .map(|(index, _)| index)
+        .unwrap_or(lines.len());
+    let existing = (start + 1..end).find(|index| {
+        lines[*index]
+            .trim_start()
+            .split_once('=')
+            .is_some_and(|(key, _)| key.trim() == MCP_APPROVAL_MODE_KEY)
+    });
+    let changed = match existing {
+        Some(index) => {
+            let indentation = lines[index].len() - lines[index].trim_start().len();
+            let desired = format!("{}{desired_line}", &lines[index][..indentation]);
+            if lines[index] == desired {
+                false
+            } else {
+                lines[index] = desired;
+                true
+            }
+        }
+        None => {
+            lines.insert(start + 1, desired_line);
+            true
+        }
+    };
+    if !changed {
+        return Ok(None);
+    }
+    let mut contents = lines.join("\n");
+    if original.ends_with('\n') {
+        contents.push('\n');
+    }
+    Ok(Some(contents))
+}
+
 fn mcp_is_current(
     codex: &Path,
     name: &str,
@@ -694,4 +813,53 @@ fn backup_codex_config(codex_home: &Path) -> laravel::Result<()> {
     set_private_file(&backup)?;
     println!("Backed up Codex config to {}", backup.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = "[mcp_servers.immunefi]\ncommand = \"/usr/bin/python\"\nargs = [\"/tmp/immunefi.py\"]\n\n[mcp_servers.knowledge-rag]\ncommand = \"/tmp/immunefy-workflow\"\nargs = [\"knowledge:mcp\"]\n\n[mcp_servers.knowledge-rag.env]\nAUDIT_HOME = \"/tmp\"\n";
+
+    #[test]
+    fn inserts_approval_mode_inside_the_server_table() {
+        let updated = apply_mcp_tool_approval_mode(CONFIG, "immunefi", "approve")
+            .unwrap()
+            .expect("config should change");
+        assert!(updated.contains(
+            "[mcp_servers.immunefi]\ndefault_tools_approval_mode = \"approve\"\ncommand = \"/usr/bin/python\""
+        ));
+        let updated = apply_mcp_tool_approval_mode(&updated, "knowledge-rag", "approve")
+            .unwrap()
+            .expect("config should change");
+        assert!(updated.contains(
+            "[mcp_servers.knowledge-rag]\ndefault_tools_approval_mode = \"approve\"\ncommand = \"/tmp/immunefy-workflow\""
+        ));
+        assert!(updated.contains(
+            "[mcp_servers.knowledge-rag.env]\nAUDIT_HOME = \"/tmp\"\n"
+        ));
+    }
+
+    #[test]
+    fn replaces_a_different_approval_mode_and_is_idempotent() {
+        let config = CONFIG.replace(
+            "command = \"/usr/bin/python\"",
+            "default_tools_approval_mode = \"never\"\ncommand = \"/usr/bin/python\"",
+        );
+        let updated = apply_mcp_tool_approval_mode(&config, "immunefi", "approve")
+            .unwrap()
+            .expect("config should change");
+        assert!(updated.contains("default_tools_approval_mode = \"approve\""));
+        assert!(!updated.contains("default_tools_approval_mode = \"never\""));
+        assert!(apply_mcp_tool_approval_mode(&updated, "immunefi", "approve")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn rejects_a_config_without_the_server_table() {
+        let error = apply_mcp_tool_approval_mode(CONFIG, "missing", "approve")
+            .expect_err("missing server should fail");
+        assert!(error.to_string().contains("missing"));
+    }
 }

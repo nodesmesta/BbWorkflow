@@ -502,7 +502,7 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
          Follow {instruction_copy}, {pashov_skill}, {audit_skill}, and {judgement_skill}. These guidance files are copies stored with this isolated audit run.\n\n\
          This workflow has already selected and validated exactly one unit. Do not inspect or claim any other queue item.\n\n\
          Protocol: {protocol}\nAsset: {asset}\nUnit: {unit}\nRepository: {repository_url} ({repository_slug})\nPinned commit: {commit}\nContract: {contract_name}\nContract path: {contract_path}\n\n\
-         Work only in the isolated worktree {worktree}. The production repository is read-only. Use the Knowledge preflight artifacts in {unit_dir}; stop and record a blocker unless knowledge-source-status.md confirms both source synchronization and index fingerprint validation. Characterize this contract, query relevant Knowledge references, perform exactly one Pashov pass with --loop 1 for this contract and explicit in-scope source file arguments, judge candidates against the stored official scope, and make a minimal local-only PoC only for a supported candidate. Do not contact projects, submit findings, interact with live contracts, or audit unrelated files.\n\n\
+         Work only in the isolated worktree {worktree}. The production repository is read-only. Use the Knowledge preflight artifacts in {unit_dir}; stop and record a blocker unless knowledge-source-status.md confirms both source synchronization and index fingerprint validation. Characterize this contract, query relevant Knowledge references, perform exactly one Pashov pass with --loop 1 for this contract and explicit in-scope source file arguments, judge candidates against the stored official scope, and make a minimal local-only PoC only for a supported candidate. Perform that pass with the Codex collaboration tools (`spawn_agent` then `wait`): the runtime limits concurrent agents, so spawn the 12 role agents in small batches (3 at a time), wait for each batch to finish, and run all 12 roles before assembling the result; if spawning is genuinely unavailable, run the 12 role prompts sequentially yourself. Never skip the pass or report it as impossible. The controller requires a completed Pashov result at .solidity-auditor/runs/<stamp>/full-report.md inside the worktree and rejects a report that lacks it or declares the pass incomplete. Do not contact projects, submit findings, interact with live contracts, or audit unrelated files.\n\n\
          Write the contract report to {report_draft}. Also write execution notes and Pashov/PoC artifacts under {unit_dir}. The Rust controller will publish a validated report and update {report_index}. The report must identify blockers and uncertainty. Do not claim completion without a report.\n",
         protocol = context.protocol_id,
         asset = context.official_asset_id,
@@ -594,6 +594,85 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
     })
 }
 
+async fn block_unit(
+    audit_unit_id: i64,
+    context: &RunContext,
+    exit_code: Option<i32>,
+    blocker: &str,
+) -> laravel::Result<()> {
+    let failed_blocker = blocker.to_owned();
+    let failed_workflow_id = context.run_id.clone();
+    let failed_audit_run_id = context.audit_run_id.clone();
+    laravel::db::transaction(async move |_tx| {
+        let mut unit = AuditUnit::find_or_fail(audit_unit_id).await?;
+        if unit.status == "done" || unit.status == "skipped" {
+            return Err(laravel::Error::msg(format!(
+                "Audit unit {} is already {}; the failed workflow cannot change it",
+                unit.unit_id, unit.status
+            )));
+        }
+        if unit
+            .active_workflow_id
+            .as_deref()
+            .is_some_and(|active_id| active_id != failed_workflow_id)
+        {
+            return Err(laravel::Error::msg(format!(
+                "Audit unit {} is owned by another workflow",
+                unit.unit_id
+            )));
+        }
+        update!(unit {
+            status: "blocked".to_owned(),
+            status_source: "laravel".to_owned(),
+            blocker: Some(failed_blocker.clone()),
+            active_workflow_id: None::<String>
+        })
+        .await?;
+        if let Some(mut audit_run) = AuditRun::find(failed_audit_run_id.as_str()).await? {
+            update!(audit_run {
+                status: "blocked".to_owned(),
+                phase: "failed".to_owned(),
+                codex_exit_code: exit_code,
+                error: Some(failed_blocker),
+                finished_at: Some(laravel::now())
+            })
+            .await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn has_pashov_full_report(worktree: &Path) -> bool {
+    let runs = worktree.join(".solidity-auditor").join("runs");
+    let Ok(entries) = fs::read_dir(&runs) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let candidate = entry.path().join("full-report.md");
+        let Ok(metadata) = fs::metadata(&candidate) else {
+            return false;
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            return false;
+        }
+        let Ok(content) = fs::read_to_string(&candidate) else {
+            return false;
+        };
+        let lower = content.to_lowercase();
+        ![
+            "not completed",
+            "did not complete",
+            "was not performed",
+            "was not run",
+            "thread limit",
+            "pass incomplete",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    })
+}
+
 async fn finish_audit(
     audit_unit_id: i64,
     context: &RunContext,
@@ -616,53 +695,21 @@ async fn finish_audit(
             "Codex did not complete a valid report (exit code {:?}); inspect {}.",
             outcome.exit_code, context.unit_dir
         );
-        let failed_blocker = blocker.clone();
-        let failed_workflow_id = context.run_id.clone();
-        let failed_audit_run_id = context.audit_run_id.clone();
-        laravel::db::transaction(async move |_tx| {
-            let mut unit = AuditUnit::find_or_fail(audit_unit_id).await?;
-            if unit.status == "done" || unit.status == "skipped" {
-                return Err(laravel::Error::msg(format!(
-                    "Audit unit {} is already {}; the failed workflow cannot change it",
-                    unit.unit_id, unit.status
-                )));
-            }
-            if unit
-                .active_workflow_id
-                .as_deref()
-                .is_some_and(|active_id| active_id != failed_workflow_id)
-            {
-                return Err(laravel::Error::msg(format!(
-                    "Audit unit {} is owned by another workflow",
-                    unit.unit_id
-                )));
-            }
-            update!(unit {
-                status: "blocked".to_owned(),
-                status_source: "laravel".to_owned(),
-                blocker: Some(failed_blocker.clone()),
-                active_workflow_id: None::<String>
-            })
-            .await?;
-            if let Some(mut audit_run) = AuditRun::find(failed_audit_run_id.as_str()).await? {
-                update!(audit_run {
-                    status: "blocked".to_owned(),
-                    phase: "failed".to_owned(),
-                    codex_exit_code: outcome.exit_code,
-                    error: Some(failed_blocker),
-                    finished_at: Some(laravel::now())
-                })
-                .await?;
-            }
-            Ok(())
-        })
-        .await?;
+        block_unit(audit_unit_id, context, outcome.exit_code, &blocker).await?;
         return Err(laravel::Error::msg(blocker));
     }
     ensure_regular_file(&unit_dir, &report, "audit report draft")?;
     let bytes = fs::read(&report).map_err(laravel::Error::from)?;
     if bytes.is_empty() {
         return Err(laravel::Error::msg("Codex produced an empty audit report"));
+    }
+    if !has_pashov_full_report(Path::new(&context.worktree_dir)) {
+        let blocker = format!(
+            "Codex did not produce a Pashov pass result (.solidity-auditor/runs/<stamp>/full-report.md) for this unit; the report was rejected. Inspect {}.",
+            context.unit_dir
+        );
+        block_unit(audit_unit_id, context, outcome.exit_code, &blocker).await?;
+        return Err(laravel::Error::msg(blocker));
     }
     let published_report = PathBuf::from(&context.report_file);
     let report_parent = published_report
@@ -1022,4 +1069,73 @@ fn is_path_segment(value: &str) -> bool {
 
 fn is_commit_hash(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_pashov_full_report;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct TempWorktree(PathBuf);
+
+    impl TempWorktree {
+        fn new(report: Option<&str>) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after the Unix epoch")
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "bbworkflow-pashov-gate-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir_all(root.join(".solidity-auditor/runs/2026-12-22-0001"))
+                .expect("create fake pashov run directory");
+            if let Some(report) = report {
+                fs::write(
+                    root.join(".solidity-auditor/runs/2026-12-22-0001/full-report.md"),
+                    report,
+                )
+                .expect("write fake full report");
+            }
+            Self(root)
+        }
+    }
+
+    impl Drop for TempWorktree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn accepts_a_completed_pashov_full_report() {
+        let worktree = TempWorktree::new(Some("# Full report\n\n12/12 roles completed.\n"));
+        assert!(has_pashov_full_report(&worktree.0));
+    }
+
+    #[test]
+    fn rejects_a_missing_or_empty_full_report() {
+        let missing = TempWorktree::new(None);
+        assert!(!has_pashov_full_report(&missing.0));
+        let empty = TempWorktree::new(Some(""));
+        assert!(!has_pashov_full_report(&empty.0));
+    }
+
+    #[test]
+    fn rejects_a_report_that_declares_the_pass_incomplete() {
+        for marker in [
+            "Pashov pass not completed",
+            "The pass did not complete.",
+            "pass was not performed",
+            "spawn failed: agent thread limit reached",
+            "pass incomplete",
+        ] {
+            let worktree = TempWorktree::new(Some(marker));
+            assert!(
+                !has_pashov_full_report(&worktree.0),
+                "marker should be rejected: {marker}"
+            );
+        }
+    }
 }

@@ -261,7 +261,10 @@ pub async fn run_next_phase(console: &mut Console) -> laravel::Result<()> {
 }
 
 fn needs_scope_preparation(protocol: &Protocol) -> bool {
-    if protocol.status == "preparation_blocked" {
+    if matches!(
+        protocol.status.as_str(),
+        "preparation_blocked" | "complete" | "cancelled"
+    ) {
         return false;
     }
     if protocol.scope_checked_at.is_none() {
@@ -319,4 +322,70 @@ fn expand_workspace(value: String) -> PathBuf {
         }
     }
     value.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_scope_preparation;
+    use crate::models::Protocol;
+    use laravel::time::Timestamp;
+
+    fn protocol(
+        status: &str,
+        discovered_at: Option<&str>,
+        scope_checked_at: Option<&str>,
+    ) -> Protocol {
+        Protocol {
+            id: 1,
+            project_id: "aave".to_owned(),
+            name: "Aave".to_owned(),
+            program_url: "https://immunefi.com/bug-bounty/aave/".to_owned(),
+            scope_url: None,
+            status: status.to_owned(),
+            active: true,
+            scope_checked_at: scope_checked_at.map(|value| value.parse::<Timestamp>().unwrap()),
+            discovered_at: discovered_at.map(|value| value.parse::<Timestamp>().unwrap()),
+            discovery_rationale: None,
+            discovery_evidence_json: None,
+            blocker: None,
+            preparation_workflow_id: None,
+            created_at: "2026-12-16T00:00:00+00:00".parse::<Timestamp>().unwrap(),
+            updated_at: "2026-12-16T00:00:00+00:00".parse::<Timestamp>().unwrap(),
+            __connection: Default::default(),
+        }
+    }
+
+    #[test]
+    fn complete_and_cancelled_protocols_never_reprepare_scope() {
+        let complete = protocol(
+            "complete",
+            Some("2026-12-20T08:46:05+00:00"),
+            Some("2026-12-16T09:14:51+00:00"),
+        );
+        assert!(!needs_scope_preparation(&complete));
+        let cancelled = protocol("cancelled", None, None);
+        assert!(!needs_scope_preparation(&cancelled));
+    }
+
+    #[test]
+    fn newer_discovery_on_open_protocol_requests_scope_preparation() {
+        let rediscovered = protocol(
+            "scope_prepared",
+            Some("2026-12-20T08:46:05+00:00"),
+            Some("2026-12-16T09:14:51+00:00"),
+        );
+        assert!(needs_scope_preparation(&rediscovered));
+        let fresh = protocol("discovered", None, None);
+        assert!(needs_scope_preparation(&fresh));
+    }
+
+    #[test]
+    fn preparation_blocked_protocol_is_not_restarted_automatically() {
+        let blocked = protocol(
+            "preparation_blocked",
+            Some("2026-12-20T00:00:00+00:00"),
+            Some("2026-12-16T00:00:00+00:00"),
+        );
+        assert!(!needs_scope_preparation(&blocked));
+    }
 }

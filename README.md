@@ -93,7 +93,7 @@ Clone this repository wherever convenient, then install the workflow payload wit
 node ./bin/cli.js bootstrap
 ```
 
-Or pass an explicit workspace to `install.sh`. The installer refuses to overwrite an existing `.auditor` installation. Runtime setup provisions the external Immunefi MCP and audit-tool Python environments and builds the Knowledge index with Rust under the workspace. Codex registration renders agent/skill templates for the configured workspace, installs them, and reconciles same-named MCP servers; a stale registration is backed up and re-registered, while a current one is left unchanged.
+Or pass an explicit workspace to `install.sh`. The installer refuses to overwrite an existing `.auditor` installation. Runtime setup provisions the external Immunefi MCP and audit-tool Python environments and builds the Knowledge index with Rust under the workspace. Codex registration renders agent/skill templates for the configured workspace, installs them, and reconciles same-named MCP servers; a stale registration is backed up and re-registered, while a current one is left unchanged. Registration also sets `default_tools_approval_mode = "approve"` on the workflow MCP servers so headless Codex phases are not blocked by approval prompts.
 
 After reviewing configuration, control the serial timer through the CLI:
 
