@@ -329,23 +329,83 @@ function commandRegister(workspace, refresh) {
 function commandBootstrap(workspace) {
   const installed = fs.existsSync(path.join(auditorDir(workspace), 'manifest.toml'));
   if (installed) {
-    commandUpdate(workspace);
+    runWorkspaceUpdate(workspace);
   } else {
     commandInstall(workspace);
+    commandSetup(workspace);
+    commandMigrate(workspace);
+    if (hasLegacyData(workspace) &&
+        !fs.existsSync(path.join(workspace, 'state', '.legacy-imported-v1')) &&
+        !fs.existsSync(path.join(workspace, 'state', '.rust-runner-initialized-v1'))) {
+      console.log(`\nLegacy protocol data was found. Import it before auditing with: bbWorkflow import-legacy --workspace "${workspace}"`);
+    }
+    commandRegister(workspace, false);
   }
-  commandSetup(workspace);
-  commandMigrate(workspace);
-  if (hasLegacyData(workspace) &&
-      !fs.existsSync(path.join(workspace, 'state', '.legacy-imported-v1')) &&
-      !fs.existsSync(path.join(workspace, 'state', '.rust-runner-initialized-v1'))) {
-    console.log(`\nLegacy protocol data was found. Import it before auditing with: bbWorkflow import-legacy --workspace "${workspace}"`);
-  }
-  commandRegister(workspace, installed);
   console.log('\nBootstrap complete.');
   console.log(`Review ${path.join(auditorDir(workspace), 'config.env')}, then run: bbWorkflow start`);
 }
 
-function commandUpdate(workspace) {
+function compareVersions(left, right) {
+  const normalize = (value) =>
+    String(value || '')
+      .trim()
+      .replace(/^v/, '')
+      .split('-')[0]
+      .split('.')
+      .map((part) => Number.parseInt(part, 10) || 0);
+  const a = normalize(left);
+  const b = normalize(right);
+  const length = Math.max(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const difference = (a[index] || 0) - (b[index] || 0);
+    if (difference !== 0) return difference > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function isNpmGlobalInstall() {
+  try {
+    const normalized = fs.realpathSync(PACKAGE_ROOT).split(path.sep).join('/');
+    return normalized.endsWith('/node_modules/bbworkflow');
+  } catch {
+    return false;
+  }
+}
+
+function selfUpdateIfNewer() {
+  if (process.env.BBWORKFLOW_UPDATE_CHILD === '1') return false;
+  if (!isNpmGlobalInstall()) return false;
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const view = spawnSync(npm, ['view', 'bbworkflow', 'version'], { encoding: 'utf8' });
+  if (view.error || view.status !== 0) {
+    console.warn(
+      `Could not check the latest bbworkflow package version; continuing with workspace update only: ${
+        (view.error ? view.error.message : view.stderr || '').trim()
+      }`,
+    );
+    return false;
+  }
+  const latest = view.stdout.trim();
+  const current = workflowVersion();
+  if (!latest || compareVersions(latest, current) <= 0) return false;
+  console.log(`Updating bbworkflow package ${current} -> ${latest}...`);
+  const install = spawnSync(
+    npm,
+    ['install', '-g', `bbworkflow@${latest}`, '--ignore-scripts'],
+    { stdio: 'inherit' },
+  );
+  if (install.error || install.status !== 0) {
+    fail(
+      `failed to install bbworkflow@${latest}: ${
+        install.error ? install.error.message : `npm exited with status ${install.status}`
+      }`,
+      1,
+    );
+  }
+  return true;
+}
+
+function runWorkspaceUpdate(workspace) {
   ensureInstalled(workspace);
   runRust(
     workspace,
@@ -358,6 +418,30 @@ function commandUpdate(workspace) {
       workspace,
     ],
   );
+  commandSetup(workspace);
+  commandMigrate(workspace);
+  commandRegister(workspace, true);
+  console.log('\nUpdate complete.');
+  console.log(`Review ${path.join(auditorDir(workspace), 'config.env')}, then run: bbWorkflow start`);
+}
+
+function commandUpdate(workspace) {
+  if (selfUpdateIfNewer()) {
+    const cli = path.join(PACKAGE_ROOT, 'bin', 'cli.js');
+    const result = spawnSync(
+      process.execPath,
+      [cli, 'update', '--workspace', workspace],
+      {
+        stdio: 'inherit',
+        env: { ...process.env, BBWORKFLOW_UPDATE_CHILD: '1' },
+      },
+    );
+    if (result.error) {
+      fail(`failed to run updated bbWorkflow CLI: ${result.error.message}`, 1);
+    }
+    process.exit(result.status === null ? 1 : result.status);
+  }
+  runWorkspaceUpdate(workspace);
 }
 
 function commandMigrate(workspace) {
