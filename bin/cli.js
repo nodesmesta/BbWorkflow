@@ -329,7 +329,7 @@ function commandRegister(workspace, refresh) {
 function commandBootstrap(workspace) {
   const installed = fs.existsSync(path.join(auditorDir(workspace), 'manifest.toml'));
   if (installed) {
-    console.log(`Keeping existing installation at ${auditorDir(workspace)}`);
+    commandUpdate(workspace);
   } else {
     commandInstall(workspace);
   }
@@ -340,7 +340,7 @@ function commandBootstrap(workspace) {
       !fs.existsSync(path.join(workspace, 'state', '.rust-runner-initialized-v1'))) {
     console.log(`\nLegacy protocol data was found. Import it before auditing with: bbWorkflow import-legacy --workspace "${workspace}"`);
   }
-  commandRegister(workspace, false);
+  commandRegister(workspace, installed);
   console.log('\nBootstrap complete.');
   console.log(`Review ${path.join(auditorDir(workspace), 'config.env')}, then run: bbWorkflow start`);
 }
