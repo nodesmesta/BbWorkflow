@@ -9,9 +9,9 @@ Use this procedure when an Immunefi asset lists a contract address (or an addres
 - Treat the same address on different chains as different assets. Never merge them.
 - Record whether the address is a proxy, implementation, library, token, or unknown. Do not assume an address is the implementation just because it has code.
 
-## 2. Resolve through Bright Data first
+## 2. Resolve through the configured web/browser MCP server first
 
-Use the Bright Data MCP search/fetch tools before any native fallback. Run searches that combine the exact address, chain, and contract name, for example:
+Use the configured web/browser MCP search/fetch tools (the enabled server exposing the web/browser tool contract) before any other web mechanism. Run searches that combine the exact address, chain, and contract name, for example:
 
 ```text
 "0x<address>" <chain> <contract name>

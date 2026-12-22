@@ -43,6 +43,7 @@ const DISCOVERY_OUTPUT_SCHEMA: &str = r#"{
 #[workflow(name = "immunefy.discover-protocol")]
 impl DiscoverProtocolWorkflow {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
+        let _config_lock = crate::console::setup::runtime_config_read_lock(&self.workspace)?;
         let run_id = run.id().to_string();
         let candidate = run
             .step(
@@ -71,6 +72,8 @@ async fn discover_candidate(
     let workspace = PathBuf::from(workspace)
         .canonicalize()
         .map_err(laravel::Error::from)?;
+    let servers = crate::mcp_config::McpServers::from_env()?;
+    crate::workflows::ensure_required_mcp_servers_ready(&servers).await?;
     let auditor_dir = std::env::var("AUDITOR_DIR")
         .ok()
         .filter(|path| !path.trim().is_empty())
@@ -87,9 +90,13 @@ async fn discover_candidate(
     )?;
     let prompt = format!(
         "You are selecting exactly one Immunefi smart-contract bounty for the next protocol-preparation phase.\n\n\
-         Read {auditor_dir}/AGENTS.md, {auditor_dir}/agents/immunefi-orchestrator.toml, {auditor_dir}/agents/immunefi-scout.toml, {auditor_dir}/skills/immunefi-bugbounty-audit/SKILL.md, and {auditor_dir}/skills/brightdata-web-priority/SKILL.md. Use the Immunefi MCP to enumerate current project IDs and inspect candidate program details. Use Bright Data first for official public program and scope pages. Do not use a hardcoded project list. If an MCP, required agent, or current official source is unavailable, stop with an error instead of guessing.\n\n\
+         Resolved MCP servers for this workspace: web/browser `{web}`, Immunefi `{immunefi}`, Knowledge `{knowledge}`. Use those servers for their capabilities; do not look for hardcoded server names.\n\n\
+         Read {auditor_dir}/AGENTS.md, {auditor_dir}/agents/immunefi-orchestrator.toml, {auditor_dir}/agents/immunefi-scout.toml, {auditor_dir}/skills/immunefi-bugbounty-audit/SKILL.md, and {auditor_dir}/skills/brightdata-web-priority/SKILL.md. Use the resolved Immunefi MCP server `{immunefi}` to enumerate current project IDs and inspect candidate program details. Use the resolved web/browser MCP server `{web}` first for official public program and scope pages. Do not use a hardcoded project list. If an MCP, required agent, or current official source is unavailable, stop with an error instead of guessing.\n\n\
          Rank only currently active programs that have eligible smart-contract impacts, usable current scope/rules, and at least one actionable source mapping. Select the highest-ranked actionable candidate. This phase only discovers and selects; do not prepare a scope, clone repositories, audit code, run Pashov, create PoCs, or contact any program.\n\n\
-         Return exactly one JSON object and no surrounding markdown with fields: project_id (stable official Immunefi ID), name, program_url, scope_url (official rules/scope URL), checked_at (UTC ISO-8601), rationale, evidence (array of direct official source URLs plus any MCP project URL). The URLs must be directly relevant to the selected candidate. Do not claim eligibility or freshness without evidence.\n"
+         Return exactly one JSON object and no surrounding markdown with fields: project_id (stable official Immunefi ID), name, program_url, scope_url (official rules/scope URL), checked_at (UTC ISO-8601), rationale, evidence (array of direct official source URLs plus any MCP project URL). The URLs must be directly relevant to the selected candidate. Do not claim eligibility or freshness without evidence.\n",
+        web = servers.web.as_str(),
+        immunefi = servers.immunefi.as_str(),
+        knowledge = servers.knowledge.as_str(),
     );
     let codex = std::env::var("AUDITOR_CODEX_BIN").unwrap_or_else(|_| "codex".to_owned());
     let output_path = run_dir.join("discovery-result.json");
@@ -124,11 +131,10 @@ async fn discover_candidate(
     .run()
     .await?;
     let events = result.output().into_owned();
+    let stderr = result.error_output().into_owned();
     atomic_write(&run_dir.join("codex-events.jsonl"), events.as_bytes())?;
-    atomic_write(
-        &run_dir.join("codex-stderr.log"),
-        result.error_output().as_bytes(),
-    )?;
+    atomic_write(&run_dir.join("codex-stderr.log"), stderr.as_bytes())?;
+    crate::workflows::ensure_required_mcp_servers_available(&stderr, &servers)?;
     result.ensure_successful()?;
     crate::workflows::ensure_no_approval_blocked_tools(&events)?;
 

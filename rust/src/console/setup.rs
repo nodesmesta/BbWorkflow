@@ -828,6 +828,87 @@ impl SetupLock {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct RuntimeConfigLock(File);
+
+impl RuntimeConfigLock {
+    fn open(path: &Path) -> laravel::Result<File> {
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path).map_err(|error| {
+            laravel::Error::msg(format!(
+                "Could not open workflow configuration lock {} without following symlinks: {error}",
+                path.display()
+            ))
+        })?;
+        let metadata = file.metadata().map_err(laravel::Error::from)?;
+        if !metadata.is_file() {
+            return Err(laravel::Error::msg(format!(
+                "Workflow configuration lock path is not a regular file: {}",
+                path.display()
+            )));
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn shared(path: &Path) -> laravel::Result<Self> {
+        let file = Self::open(path)?;
+        #[cfg(unix)]
+        {
+            let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) };
+            if result != 0 {
+                return Err(laravel::Error::msg(format!(
+                    "Could not acquire shared workflow configuration lock at {}: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        Ok(Self(file))
+    }
+
+    pub(crate) fn try_exclusive(path: &Path) -> laravel::Result<Self> {
+        let file = Self::open(path)?;
+        #[cfg(unix)]
+        {
+            let result =
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if result != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    return Err(laravel::Error::msg(format!(
+                        "A workflow is currently running and holds the shared configuration lock at {}; retry after it finishes",
+                        path.display()
+                    )));
+                }
+                return Err(laravel::Error::msg(format!(
+                    "Could not acquire exclusive workflow configuration lock at {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(Self(file))
+    }
+}
+
+impl Drop for RuntimeConfigLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+pub(crate) fn runtime_config_read_lock(workspace: &str) -> laravel::Result<RuntimeConfigLock> {
+    RuntimeConfigLock::shared(&Path::new(workspace).join(".auditor/.runtime-config.lock"))
+}
+
 impl Drop for SetupLock {
     fn drop(&mut self) {
         #[cfg(unix)]

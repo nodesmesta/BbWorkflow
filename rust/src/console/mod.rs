@@ -2,13 +2,14 @@ mod audit;
 mod inspire;
 mod knowledge;
 mod legacy;
+pub(crate) mod mcp_probe;
 mod orchestrator;
 mod package;
 mod prepare_protocol;
 mod protocols;
 mod register;
 mod repositories;
-mod setup;
+pub(crate) mod setup;
 mod timer;
 
 use laravel::schedule::{self, Schedule};

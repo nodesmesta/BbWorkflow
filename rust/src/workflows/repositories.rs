@@ -28,6 +28,7 @@ pub(crate) struct RepositoryTarget {
 #[workflow(name = "immunefy.prepare-repositories")]
 impl PrepareRepositoriesWorkflow {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
+        let _config_lock = crate::console::setup::runtime_config_read_lock(&self.workspace)?;
         let workflow_id = run.id().to_string();
         run.set_attribute("protocol_id", self.protocol_id.to_string());
         let plan = run

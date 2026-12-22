@@ -48,6 +48,7 @@ struct ProcessOutcome {
 #[workflow(name = "immunefy.audit-unit")]
 impl AuditUnitWorkflow {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
+        let _config_lock = crate::console::setup::runtime_config_read_lock(&self.workspace)?;
         let run_id = run.id().to_string();
         run.set_attribute("audit_unit_id", self.audit_unit_id.to_string());
         let context = run
@@ -58,17 +59,19 @@ impl AuditUnitWorkflow {
             .await?;
 
         run.set_attribute("unit_id", &context.unit_id);
-        run.set_attribute("phase", "knowledge-preflight");
-        run.step(
-            "record-knowledge-preflight-phase",
-            update_run_phase(&context, "knowledge-preflight"),
-        )
-        .await?;
-        run.step(
-            "knowledge-preflight",
-            knowledge_preflight(&self.workspace, &context),
-        )
-        .await?;
+        if crate::mcp_config::knowledge_provider_is_managed()? {
+            run.set_attribute("phase", "knowledge-preflight");
+            run.step(
+                "record-knowledge-preflight-phase",
+                update_run_phase(&context, "knowledge-preflight"),
+            )
+            .await?;
+            run.step(
+                "knowledge-preflight",
+                knowledge_preflight(&self.workspace, &context),
+            )
+            .await?;
+        }
 
         run.set_attribute("phase", "codex-audit");
         run.step(
@@ -448,6 +451,20 @@ async fn ensure_audit_run_can_continue(context: &RunContext) -> laravel::Result<
 
 async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<ProcessOutcome> {
     ensure_audit_run_can_continue(context).await?;
+    let servers = crate::mcp_config::McpServers::from_env()?;
+    crate::workflows::ensure_required_mcp_servers_ready(&servers).await?;
+    let knowledge_managed = crate::mcp_config::knowledge_provider_is_managed()?;
+    let knowledge_step = if knowledge_managed {
+        format!(
+            "Use the Knowledge preflight artifacts in {}; stop and record a blocker unless knowledge-source-status.md confirms both source synchronization and index fingerprint validation.",
+            context.unit_dir
+        )
+    } else {
+        format!(
+            "The Knowledge capability is provided by the externally configured Knowledge MCP server `{}`; do not expect a local knowledge-source-status.md, corpus sync, or local index fingerprint requirement.",
+            servers.knowledge
+        )
+    };
     let codex = std::env::var("AUDITOR_CODEX_BIN").unwrap_or_else(|_| "codex".to_owned());
     let auditor_dir = std::env::var("AUDITOR_DIR").unwrap_or_else(|_| {
         PathBuf::from(workspace)
@@ -502,7 +519,8 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
          Follow {instruction_copy}, {pashov_skill}, {audit_skill}, and {judgement_skill}. These guidance files are copies stored with this isolated audit run.\n\n\
          This workflow has already selected and validated exactly one unit. Do not inspect or claim any other queue item.\n\n\
          Protocol: {protocol}\nAsset: {asset}\nUnit: {unit}\nRepository: {repository_url} ({repository_slug})\nPinned commit: {commit}\nContract: {contract_name}\nContract path: {contract_path}\n\n\
-         Work only in the isolated worktree {worktree}. The production repository is read-only. Use the Knowledge preflight artifacts in {unit_dir}; stop and record a blocker unless knowledge-source-status.md confirms both source synchronization and index fingerprint validation. Characterize this contract, query relevant Knowledge references, perform exactly one Pashov pass with --loop 1 for this contract and explicit in-scope source file arguments, judge candidates against the stored official scope, and make a minimal local-only PoC only for a supported candidate. Perform that pass with the Codex collaboration tools (`spawn_agent` then `wait`): the runtime limits concurrent agents, so spawn the 12 role agents in small batches (3 at a time), wait for each batch to finish, and run all 12 roles before assembling the result; if spawning is genuinely unavailable, run the 12 role prompts sequentially yourself. Never skip the pass or report it as impossible. The controller requires a completed Pashov result at .solidity-auditor/runs/<stamp>/full-report.md inside the worktree and rejects a report that lacks it or declares the pass incomplete. Do not contact projects, submit findings, interact with live contracts, or audit unrelated files.\n\n\
+         Resolved MCP servers for this workspace: web/browser `{web}`, Immunefi `{immunefi}`, Knowledge `{knowledge}`. Use those servers for their capabilities; do not look for hardcoded server names.\n\n\
+         Work only in the isolated worktree {worktree}. The production repository is read-only. {knowledge_step} Characterize this contract, query relevant Knowledge references through the resolved Knowledge MCP server `{knowledge}`, perform exactly one Pashov pass with --loop 1 for this contract and explicit in-scope source file arguments, judge candidates against the stored official scope, and make a minimal local-only PoC only for a supported candidate. Perform that pass with the Codex collaboration tools (`spawn_agent` then `wait`): the runtime limits concurrent agents, so spawn the 12 role agents in small batches (3 at a time), wait for each batch to finish, and run all 12 roles before assembling the result; if spawning is genuinely unavailable, run the 12 role prompts sequentially yourself. Never skip the pass or report it as impossible. The controller requires a completed Pashov result at .solidity-auditor/runs/<stamp>/full-report.md inside the worktree and rejects a report that lacks it or declares the pass incomplete. Do not contact projects, submit findings, interact with live contracts, or audit unrelated files.\n\n\
          Write the contract report to {report_draft}. Also write execution notes and Pashov/PoC artifacts under {unit_dir}. The Rust controller will publish a validated report and update {report_index}. The report must identify blockers and uncertainty. Do not claim completion without a report.\n",
         protocol = context.protocol_id,
         asset = context.official_asset_id,
@@ -530,6 +548,10 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
         report_index = PathBuf::from(&context.report_dir)
             .join("index.md")
             .display(),
+        web = servers.web.as_str(),
+        immunefi = servers.immunefi.as_str(),
+        knowledge = servers.knowledge.as_str(),
+        knowledge_step = knowledge_step,
     );
     let prompt_file = PathBuf::from(&context.unit_dir).join("unit-prompt.md");
     let unit_dir = ensure_safe_directory(
@@ -589,6 +611,7 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
     )?;
     atomic_write(&unit_dir.join("codex-events.jsonl"), stdout.as_bytes())?;
     atomic_write(&unit_dir.join("codex-stderr.log"), stderr.as_bytes())?;
+    crate::workflows::ensure_required_mcp_servers_available(&stderr, &servers)?;
     Ok(ProcessOutcome {
         exit_code: result.exit_code(),
     })

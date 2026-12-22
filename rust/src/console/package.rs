@@ -16,6 +16,8 @@ const IGNORED_NAMES: &[&str] = &[
     ".update.lock",
     ".setup.lock",
     ".register-codex.lock",
+    ".runtime-config.lock",
+    ".register-transaction.json",
 ];
 const RETIRED_PAYLOAD_FILES: &[&str] = &[
     "scripts/queue.py",
