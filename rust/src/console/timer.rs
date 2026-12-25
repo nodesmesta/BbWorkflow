@@ -87,33 +87,31 @@ pub async fn enable_timer(
     fs::create_dir_all(&unit_dir).map_err(laravel::Error::from)?;
     let service = unit_dir.join("immunefy-audit.service");
     let timer = unit_dir.join("immunefy-audit.timer");
-    let service_text = format!(
-        "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nEnvironment=\"AUDIT_HOME={}\"\nEnvironment=\"PATH={}\"\nEnvironmentFile={}\nExecStart=\"{}\" \"{}\" run --workspace \"{}\"\nTimeoutStartSec=4h\n",
-        systemd_escape(&audit_home.to_string_lossy()),
-        systemd_escape(&service_path),
-        systemd_path_escape(&config.to_string_lossy()),
-        systemd_escape(&node.to_string_lossy()),
-        systemd_escape(&cli.to_string_lossy()),
-        systemd_escape(&audit_home.to_string_lossy()),
-    );
-    let legacy_service_text = format!(
-        "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nWorkingDirectory=\"{}\"\nEnvironment=\"AUDIT_HOME={}\"\nEnvironment=\"PATH={}\"\nEnvironmentFile=\"{}\"\nExecStart=\"{}\" \"{}\" run --workspace \"{}\"\nTimeoutStartSec=4h\n",
-        systemd_escape(&audit_home.to_string_lossy()),
-        systemd_escape(&audit_home.to_string_lossy()),
-        systemd_escape(&service_path),
-        systemd_escape(&config.to_string_lossy()),
-        systemd_escape(&node.to_string_lossy()),
-        systemd_escape(&cli.to_string_lossy()),
-        systemd_escape(&audit_home.to_string_lossy()),
+    let service_text = service_unit_text(
+        &audit_home,
+        &service_path,
+        &config,
+        &node,
+        &cli,
     );
     let timer_text = "[Unit]\nDescription=Run the next Immunefy audit after the previous run finishes\n\n[Timer]\nOnBootSec=5min\nOnUnitInactiveSec=5min\nUnit=immunefy-audit.service\n\n[Install]\nWantedBy=timers.target\n";
     let existing_service = read_optional(&service)?;
     let existing_timer = read_optional(&timer)?;
-    let service_is_legacy = existing_service.as_deref() == Some(legacy_service_text.as_bytes());
-    if existing_service
-        .as_deref()
-        .is_some_and(|actual| actual != service_text.as_bytes() && !service_is_legacy)
-    {
+    let service_matches = existing_service.as_deref() == Some(service_text.as_bytes());
+    let service_is_managed = existing_service.as_deref().is_some_and(|actual| {
+        std::str::from_utf8(actual)
+            .ok()
+            .is_some_and(|contents| {
+                is_managed_service_unit(
+                    contents,
+                    &audit_home.to_string_lossy(),
+                    &config.to_string_lossy(),
+                    &node.to_string_lossy(),
+                    &cli.to_string_lossy(),
+                )
+            })
+    });
+    if existing_service.is_some() && !service_matches && !service_is_managed {
         return Err(laravel::Error::msg(format!(
             "Existing user unit differs from this workspace configuration: {}",
             service.display()
@@ -129,7 +127,7 @@ pub async fn enable_timer(
         )));
     }
 
-    if service_is_legacy {
+    if service_is_managed && !service_matches {
         if systemctl_user(&systemctl, &["is-active", "--quiet", "immunefy-audit.service"], &env) {
             return Err(laravel::Error::msg(
                 "The current audit service is still running; retry `bbWorkflow start` after it finishes so its unit can be upgraded safely.",
@@ -211,6 +209,99 @@ pub async fn disable_timer(
     ));
     let _ = (node, cli);
     Ok(())
+}
+
+const SERVICE_TIMEOUT: &str = "8h";
+
+fn service_unit_text(
+    audit_home: &Path,
+    service_path: &str,
+    config: &Path,
+    node: &Path,
+    cli: &Path,
+) -> String {
+    format!(
+        "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nEnvironment=\"AUDIT_HOME={}\"\nEnvironment=\"PATH={}\"\nEnvironmentFile={}\nExecStart=\"{}\" \"{}\" run --workspace \"{}\"\nTimeoutStartSec={SERVICE_TIMEOUT}\n",
+        systemd_escape(&audit_home.to_string_lossy()),
+        systemd_escape(service_path),
+        systemd_path_escape(&config.to_string_lossy()),
+        systemd_escape(&node.to_string_lossy()),
+        systemd_escape(&cli.to_string_lossy()),
+        systemd_escape(&audit_home.to_string_lossy()),
+    )
+}
+
+fn is_managed_service_unit(
+    contents: &str,
+    audit_home: &str,
+    config: &str,
+    node: &str,
+    cli: &str,
+) -> bool {
+    let escaped_home = systemd_escape(audit_home);
+    let expected_audit_home = format!("Environment=\"AUDIT_HOME={escaped_home}\"");
+    let expected_exec_start = format!(
+        "ExecStart=\"{}\" \"{}\" run --workspace \"{}\"",
+        systemd_escape(node),
+        systemd_escape(cli),
+        escaped_home
+    );
+    let escaped_config = systemd_path_escape(config);
+    let expected_config = format!("EnvironmentFile={escaped_config}");
+    let expected_quoted_config = format!("EnvironmentFile=\"{escaped_config}\"");
+    let expected_working_directory = format!("WorkingDirectory=\"{escaped_home}\"");
+    let mut saw_description = false;
+    let mut saw_type = false;
+    let mut saw_audit_home = false;
+    let mut saw_exec_start = false;
+    let mut saw_config = false;
+    let mut saw_timeout = false;
+    for raw in contents.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() || line == "[Unit]" || line == "[Service]" {
+            continue;
+        }
+        if line == "Description=Run the next scoped Immunefy audit" {
+            saw_description = true;
+            continue;
+        }
+        if line == "Type=oneshot" {
+            saw_type = true;
+            continue;
+        }
+        if line == expected_working_directory {
+            continue;
+        }
+        if line == expected_audit_home {
+            saw_audit_home = true;
+            continue;
+        }
+        if line.starts_with("Environment=\"PATH=") && line.ends_with('"') {
+            continue;
+        }
+        if line == expected_exec_start {
+            saw_exec_start = true;
+            continue;
+        }
+        if line == expected_config || line == expected_quoted_config {
+            saw_config = true;
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("TimeoutStartSec=") {
+            if value == "4h" || value == SERVICE_TIMEOUT {
+                saw_timeout = true;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+    saw_description
+        && saw_type
+        && saw_audit_home
+        && saw_exec_start
+        && saw_config
+        && saw_timeout
 }
 
 fn absolute(path: &Path) -> laravel::Result<PathBuf> {
@@ -363,5 +454,57 @@ fn read_optional(path: &Path) -> laravel::Result<Option<Vec<u8>>> {
         Ok(contents) => Ok(Some(contents)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(laravel::Error::from(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_managed_service_unit, service_unit_text, SERVICE_TIMEOUT};
+    use std::path::Path;
+
+    const AUDIT_HOME: &str = "/home/tester/.audit";
+    const CONFIG: &str = "/home/tester/.audit/.auditor/config.env";
+    const NODE: &str = "/usr/bin/node";
+    const CLI: &str = "/usr/lib/node_modules/bbworkflow/bin/cli.js";
+
+    fn managed(contents: &str) -> bool {
+        is_managed_service_unit(contents, AUDIT_HOME, CONFIG, NODE, CLI)
+    }
+
+    #[test]
+    fn generated_unit_uses_the_audit_timeout_and_is_managed() {
+        let text = service_unit_text(
+            Path::new(AUDIT_HOME),
+            "/usr/local/bin:/usr/bin",
+            Path::new(CONFIG),
+            Path::new(NODE),
+            Path::new(CLI),
+        );
+        assert!(text.contains(&format!("TimeoutStartSec={SERVICE_TIMEOUT}")));
+        assert!(managed(&text));
+    }
+
+    #[test]
+    fn legacy_managed_units_with_old_timeout_and_path_are_upgradeable() {
+        for working_directory in ["", "WorkingDirectory=\"/home/tester/.audit\"\n"] {
+            let unit = format!(
+                "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\n{working_directory}Environment=\"AUDIT_HOME={AUDIT_HOME}\"\nEnvironment=\"PATH=/old/path:/usr/bin\"\nEnvironmentFile={CONFIG}\nExecStart=\"{NODE}\" \"{CLI}\" run --workspace \"{AUDIT_HOME}\"\nTimeoutStartSec=4h\n"
+            );
+            assert!(managed(&unit), "{unit}");
+        }
+        let quoted = format!(
+            "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nWorkingDirectory=\"{AUDIT_HOME}\"\nEnvironment=\"AUDIT_HOME={AUDIT_HOME}\"\nEnvironment=\"PATH=/usr/bin\"\nEnvironmentFile=\"{CONFIG}\"\nExecStart=\"{NODE}\" \"{CLI}\" run --workspace \"{AUDIT_HOME}\"\nTimeoutStartSec=4h\n"
+        );
+        assert!(managed(&quoted));
+    }
+
+    #[test]
+    fn user_customized_units_are_not_overwritten() {
+        let base = format!(
+            "[Unit]\nDescription=Run the next scoped Immunefy audit\n\n[Service]\nType=oneshot\nEnvironment=\"AUDIT_HOME={AUDIT_HOME}\"\nEnvironment=\"PATH=/usr/bin\"\nEnvironmentFile={CONFIG}\nExecStart=\"{NODE}\" \"{CLI}\" run --workspace \"{AUDIT_HOME}\"\nTimeoutStartSec=4h\n"
+        );
+        assert!(!managed(&format!("{base}Nice=10\n")));
+        assert!(!managed(&base.replace(NODE, "/opt/custom/node")));
+        assert!(!managed(&base.replace("TimeoutStartSec=4h", "TimeoutStartSec=30min")));
     }
 }

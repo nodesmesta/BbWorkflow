@@ -5,7 +5,7 @@ Resolve and record the complete program scope before cloning a repository for an
 ## Resolve the program boundary
 
 1. Identify the exact program slug and official Immunefi **Scope** URL. Use the configured web/browser MCP server (the enabled server exposing `scraping_browser_navigate`, `scraping_browser_get_text`, `scraping_browser_network_requests`, and `web_fetch`) to navigate to that page and inspect its network requests. Select the successful first-party Immunefi assets request observed from the page, then fetch that exact URL with `web_fetch` (same server). Do not click “Show all” or guess an endpoint. Retain the fetched JSON response, source URL, capture time, and digest. The observed first-party response is the canonical machine-readable asset inventory for this preparation; the configured Immunefi MCP server is a secondary cross-check.
-   The preparation controller parses raw tool events and requires this output contract: `scraping_browser_navigate` takes `url`; `scraping_browser_network_requests` returns text containing `[GET] https://immunefi.com/api/programs/<project-id>/assets/ => [200]`; `web_fetch` takes `url` and `format` (`text`) and its result text contains a JSON object with string fields `url` and `content`, where `content` is the assets JSON array. If the configured web/browser server does not produce these shapes, stop and report the contract mismatch as a blocker; do not hand-write the inventory.
+   The preparation controller parses raw tool events and requires this output contract: `scraping_browser_navigate` takes `url`; `scraping_browser_network_requests` returns text containing `[GET] https://immunefi.com/api/programs/<project-id>/assets/ => [200]`; `web_fetch` takes `url` and `format` (`text`) and its result text contains a JSON object with string fields `url` and `content`, where `content` is the assets JSON array. The assets request is fired asynchronously by the page: after navigating, call `scraping_browser_get_text` (or reload the page) and then `scraping_browser_network_requests`; if the assets line is not listed yet, repeat those calls up to three times before concluding it is unavailable. If the configured web/browser server does not produce these shapes, stop and report the contract mismatch as a blocker; do not hand-write the inventory.
 2. Fetch the current official Scope and Information/Rules pages with the configured web/browser MCP server, following the web/browser priority skill (`brightdata-web-priority` legacy identifier). Also fetch official resources linked by the program when they define scope or versions. Record each URL and retrieval date. Search snippets and third-party bounty pages are discovery aids only. Use the page's own assets request rather than browser pagination or a “show all” click.
 3. Compute total and per-category counts from the raw JSON array returned by the observed assets request, not a model-generated prose summary. Include every asset ID exactly once, retain duplicate names, and preserve the exact `id`, `type`, `url`, and `description`. Compare the inventory with MCP and any visible page count; record mismatches without silently rewriting official values. Preserve network, address, version, and branch/tag wherever provided. Keep Smart Contract and Web/App scopes separate. If the configured web/browser MCP server cannot observe and fetch the official assets request, or the response is malformed, empty, or duplicated, stop scope preparation rather than substituting the MCP list.
 4. Extract accepted impact categories, severity/payout rules, exclusions, proof-of-concept requirements, prohibited testing, and version/branch conditions. Do not infer an accepted impact from a bounty maximum or asset listing.
@@ -23,7 +23,7 @@ An address-only asset is `verified` only when the exact chain/address is confirm
 
 The controller rejects branch names and accepts only a full 40-character commit hash (`git rev-parse HEAD` form), so a first-party `.../blob/<branch>/<path>` URL from the official scope is not yet a verified mapping.
 
-- Resolve the commit that contains the official path. The preparation sandbox has network access: use `git ls-remote <repo-url>` to get the branch head, then a shallow sparse clone (`git clone --filter=blob:none --no-checkout`, then `git ls-tree -r <commit> -- <path>`) in a temporary directory inside the staging area to confirm the file exists at that commit.
+- Resolve the commit that contains the official path. The preparation sandbox has network access: use `git ls-remote <repo-url>` to get the branch head, then a filtered no-checkout clone (`git clone --filter=blob:none --no-checkout`, then `git ls-tree -r <commit> -- <path>`) in a temporary directory inside the staging area to confirm the file exists at that commit. This temporary revision-resolution clone is never the audit checkout; audit checkouts are always full repositories.
 - Pin that exact commit, record the resolving command and its output in the asset evidence, and set `verified` when repository, path and commit all match.
 - If GitHub cannot be reached or the path is absent at every reachable commit, keep the asset `partial`, record the blocker, and continue with the rest of the inventory.
 
@@ -31,7 +31,7 @@ The controller rejects branch names and accepts only a full 40-character commit 
 
 Do these in order, once, and then write the files. Preparation is a staging job, not a research project: the goal is a complete manifest with honest mapping status, not a perfect set of verified mappings.
 
-1. Navigate the official scope page, read its network requests, and `web_fetch` the first-party assets endpoint exactly once. That single successful response is the inventory. If a later re-fetch times out or differs, ignore the later attempt — it never invalidates the first response and it is never a reason to stop or to re-derive the inventory.
+1. Navigate the official scope page, then read its network requests. The assets request is fired asynchronously by the page: call `scraping_browser_get_text` (or reload the page) to let it settle, then call `scraping_browser_network_requests`; if the assets line is not listed yet, repeat those calls up to three times before concluding it is unavailable. Once the assets endpoint is observed, `web_fetch` it exactly once. That single successful response is the inventory. If a later re-fetch times out or differs, ignore the later attempt — it never invalidates the first response and it is never a reason to stop or to re-derive the inventory.
 2. Record every asset from that response verbatim (`id`, `type`, `url`, `description`) plus the program's impacts, exclusions and rules from the Scope and Information pages.
 3. Resolve revisions mechanically for every asset whose official URL is a `github.com/<org>/<repo>/blob/<branch>/<path>` link. Group by repository: get the branch head with `git ls-remote <repo-url> refs/heads/<branch>`, then a single filtered clone in a temporary directory inside the staging area (`git clone --filter=blob:none --no-checkout <repo-url> tmp/<slug>`) to give yourself an object database, and confirm every asset path with `git -C tmp/<slug> ls-tree -r <commit> -- <path>`. Record repository URL, that 40-character commit, the path, and `verified`. Do not wait for a GitHub MCP search to answer this, and do not mark such an asset `partial` merely because the URL's branch is mutable — resolve the branch head and pin it.
 4. Only assets without a resolvable repository path (address-only, unlinked, missing at every reachable commit) go to `partial`/`unresolved` with their blocker.
@@ -43,7 +43,7 @@ Write `protocols/<project-id>/scope/manifest.json` before any clone. At minimum 
 
 - Protocol ID, official program URL, official scope URL, retrieval timestamp, MCP update/cache date, and scope asset counts.
 - `assets[]`: official asset ID, name, category, network/chain, address, address role, implementation address, version/branch, eligible impacts, exclusions, repository URL, exact revision/commit, verified source paths, source origin, explorer URL, evidence, mapping status (`verified`, `partial`, `unresolved`), and blockers.
-- `repositories[]`: deduplicated repository slug, URL, exact revision/commit, sparse paths, and status.
+- `repositories[]`: deduplicated repository slug, URL, exact revision/commit, legacy `sparse_paths` field (must be empty), and status.
 - `sources[]` when verified-source snapshots are used: asset ID, chain, address, snapshot path, commit, source URLs, and file hashes.
 
 For each in-scope asset, record:
@@ -70,13 +70,16 @@ Deduplicate repositories across assets and write `protocols/<project-id>/scope/r
 slug	url	revision	sparse_paths	status
 ```
 
+The `sparse_paths` column is a legacy compatibility field and must be left empty; preparation rejects non-empty values.
+
 For an address-only asset whose verified source exists only on an explorer, create the immutable snapshot described in [address resolution](address-resolution.md), commit it under `protocols/<project-id>/sources/`, and use the snapshot path relative to the protocol directory (`sources/<asset-id>/<chain>-<address>`) as `url` with its commit as `revision`. The Rust preparation workflow resolves relative snapshot paths against the protocol directory.
 
 The Rust preparation workflow then:
 
 - Partial-clones each verified repository into `protocols/<project-id>/repos/<slug>/`.
 - Checks out the exact pinned revision.
-- Applies sparse checkout from `sparse_paths` (comma-separated directories or files); an empty value means a full checkout.
+- Performs a full checkout of every verified repository (sparse checkout is not supported; non-empty `sparse_paths` values are rejected).
+- An empty `sparse_paths` column is required in `repos.tsv` because audits need the complete repository context — contracts, interfaces, libraries, docs, tests, and references.
 - Verifies the resulting `HEAD` matches the manifest commit and refuses dirty or mismatched repositories.
 
 Do not copy production repositories out of `repos/` and do not audit directly inside them. Review and PoC work happens in an isolated worktree under `runs/`.

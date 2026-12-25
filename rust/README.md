@@ -53,7 +53,7 @@ cargo run -- repositories:prepare 3 --workspace ~/.audit
 cargo run -- queue:work
 ```
 
-The command creates one durable workflow per protocol and a recorded step per verified repository. It checks the origin and clean working tree before updating an existing checkout, uses detached exact commits, and applies the saved sparse paths. Unverified or unresolved mappings are left untouched.
+The command creates one durable workflow per protocol and a recorded step per verified repository. It checks the origin and clean working tree before updating an existing checkout, uses detached exact commits, and performs a full repository checkout (sparse checkout is not supported; the legacy `sparse_paths` column must be empty). Unverified or unresolved mappings are left untouched.
 
 For a newly discovered active protocol, use `protocol:prepare <db-id>` instead. That workflow resolves the current official scope, stages its manifest and queue separately, checks inventory counts and pinned target references, imports the validated files, prepares each verified repository, and validates the contract paths. It does not audit code or run Pashov.
 

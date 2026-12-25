@@ -19,7 +19,7 @@ Reusable Immunefi audit automation installed into a per-user workspace. By defau
     │   ├── repos.tsv                 # deduplicated repository list
     │   ├── repos.lock.tsv            # cloned repository HEADs
     │   └── prepare-report.md         # preparation summary and blockers
-    ├── repos/<repo-slug>/            # every verified repository, pinned and sparse
+    ├── repos/<repo-slug>/            # every verified repository, pinned and full checkout
     ├── sources/<asset-id>/<chain>-<address>-<commit-prefix>/  # immutable verified-source snapshot
     ├── audit-queue.tsv               # one row per asset/contract sub-unit
     ├── reports/<asset-id>/<commit>/<repo-slug>/<contract-path>.md  # collision-safe contract reports
@@ -108,7 +108,7 @@ The timer waits five minutes after a run completes before starting the next one.
 
 A scheduled or manual run calls the Laravel Rust controller, which owns protocol selection and durable unit status in SQLite. It does one phase at a time:
 
-1. **Prepare** the active protocol. It resolves the complete official scope, writes `scope/manifest.json`, deduplicates repositories into `scope/repos.tsv`, and lets the Rust workflow clone every verified repository into `repos/` with the pinned revision and sparse checkout. It validates staged `audit-queue.tsv` rows, imports them into SQLite, and stops without running Pashov.
+1. **Prepare** the active protocol. It resolves the complete official scope, writes `scope/manifest.json`, deduplicates repositories into `scope/repos.tsv`, and lets the Rust workflow clone every verified repository into `repos/` with the pinned revision and a full checkout (complete repository: contracts, interfaces, libraries, docs, tests). It validates staged `audit-queue.tsv` rows, imports them into SQLite, and stops without running Pashov.
 2. **Audit one queued unit.** It resumes an in-progress unit before selecting a pending unit, creates an isolated worktree under `runs/`, runs exactly one Pashov pass for the selected contract with an explicit file list and `--loop 1`, judges candidates, optionally builds a minimal PoC, validates and publishes the report, and marks the database unit `done` or `blocked`.
 
 Inspect durable controller state with Laravel commands:

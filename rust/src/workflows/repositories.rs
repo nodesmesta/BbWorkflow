@@ -453,25 +453,9 @@ async fn prepare_submodules(path: &Path) -> laravel::Result<()> {
 }
 
 async fn checkout_and_sparse(path: &Path, target: &RepositoryTarget) -> laravel::Result<()> {
-    if !target.sparse_paths.trim().is_empty() {
-        let paths = target
-            .sparse_paths
-            .split(',')
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .collect::<Vec<_>>();
-        if paths.iter().any(|path| !safe_relative_path(path)) {
-            return Err(laravel::Error::msg(
-                "Sparse checkout contains an unsafe path",
-            ));
-        }
-        git_success(path, &["sparse-checkout", "init", "--no-cone"]).await?;
-        let mut args = vec!["sparse-checkout", "set", "--no-cone"];
-        args.extend(paths);
-        git_success(path, &args).await?;
-    } else {
-        let _ = git_output(path, &["sparse-checkout", "disable"]).await;
-    }
+    // Audits require the complete repository (interfaces, libraries, docs, tests).
+    // Always use a full checkout; legacy sparse_paths values are ignored.
+    let _ = git_output(path, &["sparse-checkout", "disable"]).await;
     git_success(path, &["checkout", "--detach", "--quiet", &target.revision]).await
 }
 

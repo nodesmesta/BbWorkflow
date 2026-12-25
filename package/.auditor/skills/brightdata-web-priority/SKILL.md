@@ -24,6 +24,13 @@ text containing a JSON object with string fields `url` and `content`, where
 names but returns a different shape is not a valid preparation provider; report
 the contract mismatch instead of inventing an inventory.
 
+The assets request is fired asynchronously by the SPA. After
+`scraping_browser_navigate`, call `scraping_browser_get_text` (or reload the
+page) to let it finish loading, then call `scraping_browser_network_requests`;
+if the assets line is not listed yet, repeat those calls up to three times
+before concluding it is unavailable. Do not stop on a single early network
+listing that lacks the request.
+
 ## Route the request
 
 - To find information on the web, call `search_engine` or `search_engine_batch`

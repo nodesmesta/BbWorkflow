@@ -1,6 +1,6 @@
 [workflow]
 name = "immunefy-workflow"
-version = "0.4.8"
+version = "0.4.9"
 install_target = "$AUDIT_HOME/.auditor"
 
 [sources.immunefi_mcp]
