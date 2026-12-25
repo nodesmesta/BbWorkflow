@@ -1,5 +1,6 @@
 pub mod audit_unit;
 pub mod discovery;
+pub mod findings;
 pub mod knowledge;
 pub mod protocol_preparation;
 pub mod repositories;

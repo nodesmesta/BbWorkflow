@@ -10,7 +10,7 @@ use laravel::workflow::{Run, workflow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::models::{Asset, AuditRun, AuditUnit, Protocol, Repository};
+use crate::models::{Asset, AuditRun, AuditUnit, Finding, Protocol, Repository};
 
 #[derive(Queueable)]
 pub struct AuditUnitWorkflow {
@@ -494,6 +494,7 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
         PathBuf::from(&auditor_dir).join("pashov"),
         PathBuf::from(&auditor_dir).join("skills/immunefi-bugbounty-audit"),
         PathBuf::from(&auditor_dir).join("skills/bug-bounty-judgement"),
+        PathBuf::from(&auditor_dir).join("templates"),
     ];
     let mut canonical_guidance_dirs = Vec::with_capacity(guidance_dirs.len());
     for directory in guidance_dirs {
@@ -521,7 +522,7 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
          Protocol: {protocol}\nAsset: {asset}\nUnit: {unit}\nRepository: {repository_url} ({repository_slug})\nPinned commit: {commit}\nContract: {contract_name}\nContract path: {contract_path}\n\n\
          Resolved MCP servers for this workspace: web/browser `{web}`, Immunefi `{immunefi}`, Knowledge `{knowledge}`. Use those servers for their capabilities; do not look for hardcoded server names.\n\n\
          Work only in the isolated worktree {worktree}. The production repository is read-only. {knowledge_step} Characterize this contract, query relevant Knowledge references through the resolved Knowledge MCP server `{knowledge}`, perform exactly one Pashov pass with --loop 1 for this contract and explicit in-scope source file arguments, judge candidates against the stored official scope, and make a minimal local-only PoC only for a supported candidate. Perform that pass with the Codex collaboration tools (`spawn_agent` then `wait`): the runtime limits concurrent agents, so spawn the 12 role agents in small batches (3 at a time), wait for each batch to finish, and run all 12 roles before assembling the result; if spawning is genuinely unavailable, run the 12 role prompts sequentially yourself. Never skip the pass or report it as impossible. The controller requires a completed Pashov result at .solidity-auditor/runs/<stamp>/full-report.md inside the worktree and rejects a report that lacks it or declares the pass incomplete. Do not contact projects, submit findings, interact with live contracts, or audit unrelated files.\n\n\
-         Write the contract report to {report_draft}. Also write execution notes and Pashov/PoC artifacts under {unit_dir}. The Rust controller will publish a validated report and update {report_index}. The report must identify blockers and uncertainty. Do not claim completion without a report.\n",
+         Write the contract report draft to {report_draft}. Also write execution notes and Pashov/PoC artifacts under {unit_dir}. Write machine-readable findings to {findings_json} conforming to {findings_schema}, including summary, audited_at, scope_evidence, and result/coverage fields; the controller renders the final report from {report_template} in competition-report style: title, summary, root cause with code excerpt and codebase location, attack path with preconditions and steps, impact severity rationale, recommendation diff, and proof of concept where required or created. Confirmed eligible findings go in `findings`; unconfirmed candidates in `leads`; excluded, known, or out-of-scope candidates in `out_of_scope`. Use the official program rubric for severity and impact category and cite the program rule. The Rust controller will publish a validated report and update {report_index}. The report must identify blockers and uncertainty. Do not claim completion without a report.\n",
         protocol = context.protocol_id,
         asset = context.official_asset_id,
         unit = context.unit_id,
@@ -545,6 +546,15 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
             .join("guidance/bug-bounty-judgement/SKILL.md")
             .display(),
         report_draft = context.report_draft,
+        findings_json = PathBuf::from(&context.unit_dir)
+            .join("findings.json")
+            .display(),
+        findings_schema = PathBuf::from(&context.unit_dir)
+            .join("guidance/templates/findings.schema.json")
+            .display(),
+        report_template = PathBuf::from(&context.unit_dir)
+            .join("guidance/templates/report.md")
+            .display(),
         report_index = PathBuf::from(&context.report_dir)
             .join("index.md")
             .display(),
@@ -572,6 +582,7 @@ async fn invoke_codex(workspace: &str, context: &RunContext) -> laravel::Result<
         "pashov",
         "immunefi-bugbounty-audit",
         "bug-bounty-judgement",
+        "templates",
     ]) {
         copy_guidance_tree(source, &guidance_root.join(destination), &guidance_root)?;
     }
@@ -722,8 +733,8 @@ async fn finish_audit(
         return Err(laravel::Error::msg(blocker));
     }
     ensure_regular_file(&unit_dir, &report, "audit report draft")?;
-    let bytes = fs::read(&report).map_err(laravel::Error::from)?;
-    if bytes.is_empty() {
+    let draft_bytes = fs::read(&report).map_err(laravel::Error::from)?;
+    if draft_bytes.is_empty() {
         return Err(laravel::Error::msg("Codex produced an empty audit report"));
     }
     if !has_pashov_full_report(Path::new(&context.worktree_dir)) {
@@ -734,6 +745,35 @@ async fn finish_audit(
         block_unit(audit_unit_id, context, outcome.exit_code, &blocker).await?;
         return Err(laravel::Error::msg(blocker));
     }
+    let expected = crate::workflows::findings::ExpectedFindings {
+        unit_id: &context.unit_id,
+        asset_id: &context.official_asset_id,
+        contract_path: &context.contract_path,
+    };
+    let document = match crate::workflows::findings::load_and_validate(
+        &unit_dir,
+        Path::new(&context.worktree_dir),
+        &expected,
+    ) {
+        Ok(document) => document,
+        Err(error) => {
+            let blocker = format!(
+                "Codex did not produce a valid findings.json for this unit: {error}; inspect {}.",
+                context.unit_dir
+            );
+            block_unit(audit_unit_id, context, outcome.exit_code, &blocker).await?;
+            return Err(laravel::Error::msg(blocker));
+        }
+    };
+    let report_meta = crate::workflows::findings::ReportMeta {
+        asset_id: &context.official_asset_id,
+        contract_name: &context.contract_name,
+        contract_path: &context.contract_path,
+        repository_url: &context.repository_url,
+        commit: &context.commit,
+    };
+    let report_summary = crate::workflows::findings::summarize(&document);
+    let bytes = crate::workflows::findings::render_report(&report_meta, &document).into_bytes();
     let published_report = PathBuf::from(&context.report_file);
     let report_parent = published_report
         .parent()
@@ -751,13 +791,16 @@ async fn finish_audit(
         )?;
         let existing = fs::read(&published_report).map_err(laravel::Error::from)?;
         if existing != bytes {
-            let proposed = published_report.with_file_name(format!(
-                "{}.new",
-                published_report
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("report.md")
-            ));
+            let file_name = published_report
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| {
+                    laravel::Error::msg(format!(
+                        "Published report has an invalid file name: {}",
+                        published_report.display()
+                    ))
+                })?;
+            let proposed = published_report.with_file_name(format!("{file_name}.new"));
             if path_entry_exists(&proposed) {
                 return Err(laravel::Error::msg(format!(
                     "Existing report differs and proposed report already exists; both files were preserved: {}",
@@ -777,12 +820,13 @@ async fn finish_audit(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let relative_report = published_report
-        .strip_prefix(&context.protocol_dir)
-        .unwrap_or(&report)
-        .to_string_lossy()
-        .into_owned();
-    update_report_index(context)?;
+    let relative_report = crate::workflows::findings::relative_path(
+        &published_report,
+        Path::new(&context.protocol_dir),
+        "Published report",
+    )?;
+    update_report_index(context, &report_summary)?;
+    update_protocol_findings_index(context, &document, &report_summary)?;
     ensure_regular_file(
         Path::new(&context.report_dir),
         Path::new(&context.report_file),
@@ -800,6 +844,7 @@ async fn finish_audit(
         .join("index.md")
         .to_string_lossy()
         .into_owned();
+    let findings_document = document;
     laravel::db::transaction(async move |_tx| {
         let mut unit = AuditUnit::find_or_fail(audit_unit_id).await?;
         if unit.status == "skipped" {
@@ -824,7 +869,7 @@ async fn finish_audit(
                 unit.unit_id
             )));
         }
-        crate::models::Report::first_or_create(
+        let report_row = crate::models::Report::first_or_create(
             crate::models::Report::audit_unit_id.eq(audit_unit_id)
                 & crate::models::Report::sha256.eq(digest.as_str()),
             laravel::model::create!(crate::models::Report {
@@ -833,9 +878,22 @@ async fn finish_audit(
                 index_path: final_index_path,
                 sha256: digest,
                 status: "complete".to_owned(),
+                result: Some(report_summary.result.clone()),
+                finding_count: report_summary.finding_count,
+                lead_count: report_summary.lead_count,
+                max_severity: report_summary.max_severity.clone(),
+                schema_version: Some(report_summary.schema_version.clone()),
                 created_at: laravel::now(),
                 ..
             }),
+        )
+        .await?;
+        save_findings(
+            &findings_document,
+            report_row.id,
+            audit_unit_id,
+            unit.protocol_id,
+            unit.asset_id,
         )
         .await?;
         update!(unit {
@@ -862,7 +920,188 @@ async fn finish_audit(
     Ok(())
 }
 
-fn update_report_index(context: &RunContext) -> laravel::Result<()> {
+async fn save_findings(
+    document: &crate::workflows::findings::FindingsDocument,
+    report_id: i64,
+    audit_unit_id: i64,
+    protocol_id: i64,
+    asset_id: i64,
+) -> laravel::Result<()> {
+    let schema_version = document.schema_version.clone();
+    for finding in &document.findings {
+        let key = finding.id.clone();
+        let attack_path_json = serialize_json("attack path", &finding.attack_path)?;
+        let commands_json = serialize_json("poc commands", &finding.poc.commands)?;
+        let artifacts_json = serialize_json("poc artifact paths", &finding.poc.artifact_paths)?;
+        let evidence_json = serialize_json("finding evidence", &finding.evidence)?;
+        Finding::first_or_create(
+            Finding::report_id.eq(report_id) & Finding::finding_key.eq(key.as_str()),
+            laravel::model::create!(Finding {
+                report_id,
+                audit_unit_id,
+                protocol_id,
+                asset_id,
+                kind: "finding".to_owned(),
+                finding_key: key,
+                title: finding.title.clone(),
+                severity: Some(finding.severity.clone()),
+                impact_category: Some(finding.impact_category.clone()),
+                eligibility: Some(finding.eligibility.clone()),
+                program_rule_reference: Some(finding.program_rule_reference.clone()),
+                confidence: Some(finding.confidence as i32),
+                contract_path: finding.location.contract_path.clone(),
+                function_name: finding.location.function.clone(),
+                start_line: finding.location.start_line.map(|value| value as i32),
+                end_line: finding.location.end_line.map(|value| value as i32),
+                summary: finding.summary.clone(),
+                root_cause: Some(finding.root_cause.clone()),
+                attack_path_json: Some(attack_path_json),
+                impact: Some(finding.impact.clone()),
+                recommendation: Some(finding.recommendation.clone()),
+                poc_status: Some(finding.poc.status.clone()),
+                poc_commands_json: Some(commands_json),
+                poc_result: finding.poc.result.clone(),
+                poc_artifact_paths_json: Some(artifacts_json),
+                evidence_json,
+                pashov_ref: Some(finding.pashov_ref.clone()),
+                dedup_key: finding.dedup_key.clone(),
+                schema_version: schema_version.clone(),
+                triage_status: "new".to_owned(),
+                triage_note: None,
+                triaged_at: None,
+                created_at: laravel::now(),
+                ..
+            }),
+        )
+        .await?;
+    }
+    for lead in &document.leads {
+        let key = lead.id.clone();
+        let questions_json = serialize_json("lead open questions", &lead.open_questions)?;
+        Finding::first_or_create(
+            Finding::report_id.eq(report_id) & Finding::finding_key.eq(key.as_str()),
+            laravel::model::create!(Finding {
+                report_id,
+                audit_unit_id,
+                protocol_id,
+                asset_id,
+                kind: "lead".to_owned(),
+                finding_key: key,
+                title: lead.title.clone(),
+                severity: None,
+                impact_category: None,
+                eligibility: Some("unconfirmed".to_owned()),
+                program_rule_reference: None,
+                confidence: Some(lead.confidence as i32),
+                contract_path: lead.location.contract_path.clone(),
+                function_name: lead.location.function.clone(),
+                start_line: lead.location.start_line.map(|value| value as i32),
+                end_line: lead.location.end_line.map(|value| value as i32),
+                summary: lead.summary.clone(),
+                root_cause: None,
+                attack_path_json: None,
+                impact: None,
+                recommendation: None,
+                poc_status: None,
+                poc_commands_json: None,
+                poc_result: None,
+                poc_artifact_paths_json: None,
+                evidence_json: questions_json,
+                pashov_ref: Some(lead.pashov_ref.clone()),
+                dedup_key: None,
+                schema_version: schema_version.clone(),
+                triage_status: "new".to_owned(),
+                triage_note: None,
+                triaged_at: None,
+                created_at: laravel::now(),
+                ..
+            }),
+        )
+        .await?;
+    }
+    for item in &document.out_of_scope {
+        let key = item.id.clone();
+        Finding::first_or_create(
+            Finding::report_id.eq(report_id) & Finding::finding_key.eq(key.as_str()),
+            laravel::model::create!(Finding {
+                report_id,
+                audit_unit_id,
+                protocol_id,
+                asset_id,
+                kind: "out_of_scope".to_owned(),
+                finding_key: key,
+                title: item.title.clone(),
+                severity: None,
+                impact_category: None,
+                eligibility: Some("ineligible".to_owned()),
+                program_rule_reference: Some(item.program_rule_reference.clone()),
+                confidence: None,
+                contract_path: item.location.contract_path.clone(),
+                function_name: item.location.function.clone(),
+                start_line: item.location.start_line.map(|value| value as i32),
+                end_line: item.location.end_line.map(|value| value as i32),
+                summary: item.reason.clone(),
+                root_cause: None,
+                attack_path_json: None,
+                impact: None,
+                recommendation: None,
+                poc_status: None,
+                poc_commands_json: None,
+                poc_result: None,
+                poc_artifact_paths_json: None,
+                evidence_json: "[]".to_owned(),
+                pashov_ref: Some(item.pashov_ref.clone()),
+                dedup_key: None,
+                schema_version: schema_version.clone(),
+                triage_status: "new".to_owned(),
+                triage_note: None,
+                triaged_at: None,
+                created_at: laravel::now(),
+                ..
+            }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn serialize_json<T: serde::Serialize>(label: &str, value: &T) -> laravel::Result<String> {
+    serde_json::to_string(value).map_err(|error| {
+        laravel::Error::msg(format!("Unable to serialize {label} for storage: {error}"))
+    })
+}
+
+fn escape_index_path(path: &str) -> String {
+    path.replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+        .replace('<', "%3C")
+        .replace('>', "%3E")
+}
+
+fn strip_index_block(old: &str, marker: &str) -> String {
+    let mut retained = Vec::new();
+    let mut skipping = false;
+    for line in old.lines() {
+        if line.starts_with("<!-- audit-") {
+            skipping = line.trim() == marker;
+            if skipping {
+                continue;
+            }
+        }
+        if skipping {
+            continue;
+        }
+        retained.push(line);
+    }
+    retained.join("\n")
+}
+
+fn update_report_index(
+    context: &RunContext,
+    summary: &crate::workflows::findings::ReportSummary,
+) -> laravel::Result<()> {
     let report_dir = PathBuf::from(&context.report_dir);
     ensure_safe_directory(
         &report_dir,
@@ -877,23 +1116,29 @@ fn update_report_index(context: &RunContext) -> laravel::Result<()> {
     } else {
         String::new()
     };
-    let retained = old
-        .lines()
-        .filter(|line| !line.contains(&marker))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let report_link = Path::new(&context.report_file)
-        .strip_prefix(&report_dir)
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| "report.md".to_owned())
-        .replace('%', "%25")
-        .replace(' ', "%20")
-        .replace('(', "%28")
-        .replace(')', "%29")
-        .replace('<', "%3C")
-        .replace('>', "%3E");
+    let retained = strip_index_block(&old, &marker);
+    let report_link = escape_index_path(&crate::workflows::findings::relative_path(
+        Path::new(&context.report_file),
+        &report_dir,
+        "Published report",
+    )?);
+    let summary_suffix = if summary.finding_count > 0 {
+        format!(
+            "; result `{}` — {} finding(s), max severity `{}`",
+            summary.result,
+            summary.finding_count,
+            summary.max_severity.as_deref().unwrap_or("none")
+        )
+    } else if summary.lead_count > 0 {
+        format!(
+            "; result `{}` — {} lead(s)",
+            summary.result, summary.lead_count
+        )
+    } else {
+        format!("; result `{}`", summary.result)
+    };
     let new_entry = format!(
-        "{marker}\n- [{}](<{report_link}>) — commit `{}`; unit `{}`",
+        "{marker}\n- [{}](<{report_link}>) — commit `{}`; unit `{}`{summary_suffix}",
         context.contract_path, context.commit, context.unit_id
     );
     let content = if retained.trim().is_empty() {
@@ -901,6 +1146,84 @@ fn update_report_index(context: &RunContext) -> laravel::Result<()> {
     } else {
         format!("{}\n\n{new_entry}\n", retained.trim_end())
     };
+    atomic_write(&index_path, content.as_bytes())
+}
+
+fn update_protocol_findings_index(
+    context: &RunContext,
+    document: &crate::workflows::findings::FindingsDocument,
+    summary: &crate::workflows::findings::ReportSummary,
+) -> laravel::Result<()> {
+    let protocol_dir = PathBuf::from(&context.protocol_dir);
+    let reports_dir = ensure_safe_directory(
+        &protocol_dir.join("reports"),
+        &protocol_dir,
+        "protocol reports",
+    )?;
+    let index_path = reports_dir.join("findings.md");
+    let marker = format!("<!-- audit-findings:{} -->", context.unit_id);
+    let old = if path_entry_exists(&index_path) {
+        ensure_regular_file(&protocol_dir, &index_path, "protocol findings index")?;
+        fs::read_to_string(&index_path).map_err(laravel::Error::from)?
+    } else {
+        String::new()
+    };
+    let retained = strip_index_block(&old, &marker);
+    let has_entries = !document.findings.is_empty()
+        || !document.leads.is_empty()
+        || !document.out_of_scope.is_empty();
+    if !has_entries {
+        if !old.contains(&marker) {
+            return Ok(());
+        }
+        let content = if retained.trim().is_empty() {
+            "# Protocol findings\n".to_owned()
+        } else {
+            format!("{}\n", retained.trim_end())
+        };
+        return atomic_write(&index_path, content.as_bytes());
+    }
+    let report_link = escape_index_path(&crate::workflows::findings::relative_path(
+        Path::new(&context.report_file),
+        &protocol_dir,
+        "Published report",
+    )?);
+    let mut block = vec![
+        marker,
+        format!(
+            "- **{}** — unit `{}` — `{}` — [report](<{}>)",
+            summary.result, context.unit_id, context.contract_path, report_link
+        ),
+    ];
+    for finding in &document.findings {
+        block.push(format!(
+            "  - `[{}]` {} — {} (`{}`)",
+            finding.severity.to_uppercase(),
+            finding.id,
+            finding.title,
+            finding.location.contract_path
+        ));
+    }
+    for lead in &document.leads {
+        block.push(format!(
+            "  - `[LEAD]` {} — {} (`{}`)",
+            lead.id, lead.title, lead.location.contract_path
+        ));
+    }
+    for item in &document.out_of_scope {
+        block.push(format!(
+            "  - `[OUT_OF_SCOPE]` {} — {} (`{}`)",
+            item.id, item.title, item.location.contract_path
+        ));
+    }
+    let mut content = if retained.trim().is_empty() {
+        "# Protocol findings\n".to_owned()
+    } else {
+        format!("{}\n", retained.trim_end())
+    };
+    content.push('\n');
+    content.push_str(&block.join("\n"));
+    content.push('\n');
     atomic_write(&index_path, content.as_bytes())
 }
 
@@ -1096,7 +1419,7 @@ fn is_commit_hash(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::has_pashov_full_report;
+    use super::{has_pashov_full_report, strip_index_block};
     use std::fs;
     use std::path::PathBuf;
 
@@ -1143,6 +1466,16 @@ mod tests {
         assert!(!has_pashov_full_report(&missing.0));
         let empty = TempWorktree::new(Some(""));
         assert!(!has_pashov_full_report(&empty.0));
+    }
+
+    #[test]
+    fn index_block_replacement_removes_old_entries_without_touching_siblings() {
+        let old = "# Audit reports\n\n<!-- audit-unit:A -->\n- [a](<a.md>) — old\n\n<!-- audit-unit:B -->\n- [b](<b.md>) — keep\n";
+        let retained = strip_index_block(old, "<!-- audit-unit:A -->");
+        assert!(!retained.contains("audit-unit:A"));
+        assert!(!retained.contains("a.md"));
+        assert!(retained.contains("audit-unit:B"));
+        assert!(retained.contains("b.md"));
     }
 
     #[test]

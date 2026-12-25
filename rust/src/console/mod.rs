@@ -1,4 +1,5 @@
 mod audit;
+mod findings;
 mod inspire;
 mod knowledge;
 mod legacy;

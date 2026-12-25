@@ -23,3 +23,15 @@ Use this skill only when the user asks to assess an existing finding's severity,
 - Report technical severity separately from scope and eligibility. An out-of-scope or excluded finding may still have a technical impact; do not conflate those conclusions.
 - Identify evidence gaps and unknown assumptions. Give a provisional assessment only when the available evidence supports one, and label it provisional; do not overstate certainty.
 - Do not start an audit, search for additional vulnerabilities, construct a PoC, or contact or submit anything to the platform or project unless the user separately requests the relevant work.
+
+## Structured judgement record
+
+When used inside the audit workflow, return a structured judgement for each candidate using these fields (they map to `templates/findings.schema.json`):
+  - `title`, `status` (`confirmed`, `unconfirmed`, `out_of_scope`, `excluded`, `known_issue`)
+  - `severity` from the official program rubric (`critical`, `high`, `medium`, `low`; or `unassessed` for an unconfirmed lead)
+  - `impact_category` using the program's accepted impact wording
+  - `eligibility` (`eligible`, `ineligible`, `unconfirmed`) and `program_rule_reference` (exact rule text or official source reference)
+  - `confidence` (0–100) and `confidence_rationale`
+  - `technical_impact` (separate from bounty eligibility), `preconditions`, `attack_path`, and `evidence_gaps`
+  - `poc_status` (`created`, `not_required`, `not_created`, `failed`) and the rule that requires or waives a PoC
+Use the judgement to populate `findings`, `leads`, or `out_of_scope` in `findings.json`; never promote a candidate to `confirmed` when the program requires a PoC that is missing or when the source trace/preconditions are incomplete.

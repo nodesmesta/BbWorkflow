@@ -1,0 +1,57 @@
+name: Publish npm package
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.x"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Ensure npm CLI supports trusted publishing
+        run: |
+          npm --version
+          npm install --global npm@latest
+
+      - name: Verify release version matches tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p "require('./package.json').version")"
+          file_version="$(tr -d '[:space:]' < VERSION)"
+          manifest_version="$(awk -F'"' '/^version = / { print $2; exit }' package/.auditor/manifest.toml)"
+          printf 'tag=%s package.json=%s VERSION=%s manifest.toml=%s\n' \
+            "$expected" "$package_version" "$file_version" "$manifest_version"
+          test "$package_version" = "$expected"
+          test "$file_version" = "$expected"
+          test "$manifest_version" = "$expected"
+
+      - name: Build and verify Linux x64 binary
+        run: |
+          npm run build:binary:linux-x64
+          npm run verify:binary
+
+      # Requires a trusted publisher on npmjs.com for:
+      # owner=nodesmesta, repository=BbWorkflow, workflow=publish-npm.yml,
+      # with direct "npm publish" allowed.
+      - name: Publish to npm
+        run: npm publish --access public

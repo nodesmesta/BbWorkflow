@@ -117,7 +117,13 @@ Inspect durable controller state with Laravel commands:
 immunefy-workflow audit:list
 immunefy-workflow workflow:list
 immunefy-workflow workflow:show <run-id>
+immunefy-workflow findings:list --protocol-id <db-id> --kind finding --severity high
+immunefy-workflow findings:summary --protocol-id <db-id>
+immunefy-workflow findings:triage <db-id> --status reviewed --note "<note>"
+immunefy-workflow findings:backfill --workspace ~/.audit --dry-run
 ```
+
+`findings:backfill` marks pre-0.4.10 reports as `schema_version=legacy`; when a completed unit's Pashov artifact is available it conservatively imports Pashov findings and leads as unconfirmed leads for triage instead of asserting severity or eligibility. `findings:triage` manages manual status (`new`, `reviewed`, `accepted`, `rejected`, `submitted`).
 
 Add `--workspace <dir>` when the selected workspace is not the default.
 

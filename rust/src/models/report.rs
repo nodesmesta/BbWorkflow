@@ -9,5 +9,10 @@ pub struct Report {
     pub index_path: String,
     pub sha256: String,
     pub status: String,
+    pub result: Option<String>,
+    pub finding_count: i32,
+    pub lead_count: i32,
+    pub max_severity: Option<String>,
+    pub schema_version: Option<String>,
     pub created_at: Timestamp,
 }

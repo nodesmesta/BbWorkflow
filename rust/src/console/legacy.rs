@@ -887,6 +887,11 @@ async fn import_queue(
                         index_path: relative_index,
                         sha256: digest,
                         status: "imported".to_owned(),
+                        result: None,
+                        finding_count: 0,
+                        lead_count: 0,
+                        max_severity: None,
+                        schema_version: None,
                         created_at: laravel::now(),
                         ..
                     }),
